@@ -52,6 +52,7 @@ COPY dist/opencode-linux-arm64/bin/opencode /usr/local/bin/opencode
 
 ARG TARGETARCH
 FROM build-${TARGETARCH}
-USER opencode
+USER root
+ENV HOME=/root
 RUN opencode --version
 ENTRYPOINT ["opencode"]

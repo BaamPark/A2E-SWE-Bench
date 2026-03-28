@@ -75,10 +75,10 @@ docker run -it --rm \
     --shm-size=2gb \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp/opencode-home \
-    -v /home/beomseok/sandbox/test_new3:/workspace \
+    -v /home/beomseok/sandbox/test:/workspace \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v ./configuration_template:/.opencode \
-    -v ./external:/docs:ro \
+    -v ./docs:/docs:ro \
     -w /workspace \
     --add-host=host.docker.internal:host-gateway \
     -e SIMULATION_CONFIG_JSON="$(jq -c . configuration_template/simulation.json)" \
