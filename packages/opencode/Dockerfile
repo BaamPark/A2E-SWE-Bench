@@ -7,11 +7,6 @@ ARG PLAYWRIGHT_MCP_VERSION=0.0.68
 ENV BUN_RUNTIME_TRANSPILER_CACHE_PATH=${BUN_RUNTIME_TRANSPILER_CACHE_PATH}
 ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
-# Disable Chromium crash handler in container environment
-ENV CRASHPAD_HANDLER_PATH=/dev/null
-ENV CHROME_BREAKPAD_ENABLED=0
-ENV GOOGLE_BREAKPAD=0
-
 RUN apt-get update \
   && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
     ca-certificates \
@@ -25,13 +20,21 @@ RUN apt-get update \
     libatspi2.0-0 \
     fonts-liberation \
   && rm -rf /var/lib/apt/lists/*
+
 # Install Playwright MCP and Chromium browser.
-# MCP server defaults to looking for 'chrome' at /opt/google/chrome/chrome,
-# so we symlink the installed chromium binary there.
+# The full Chrome binary crashes with SIGTRAP in Docker containers regardless
+# of --no-sandbox, seccomp, or --privileged settings.
+# The chrome-headless-shell binary works reliably in containers, so we:
+#   1. Install both chromium variants
+#   2. Symlink chrome-headless-shell as the default chrome for Playwright
+#   3. Replace chrome_crashpad_handler with a no-op as extra safety
 RUN npm install -g @playwright/mcp@${PLAYWRIGHT_MCP_VERSION} \
   && PLAYWRIGHT_BROWSERS_PATH=/ms-playwright node /usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright/cli.js install --with-deps chromium \
+  && HEADLESS_SHELL=$(find /ms-playwright/chromium_headless_shell-* -name 'chrome-headless-shell' -type f | head -1) \
   && mkdir -p /opt/google/chrome \
-  && ln -s /ms-playwright/chromium-*/chrome-linux/chrome /opt/google/chrome/chrome
+  && ln -sf "${HEADLESS_SHELL}" /opt/google/chrome/chrome \
+  && find /ms-playwright -name 'chrome_crashpad_handler' -exec sh -c \
+       'printf "#!/bin/sh\nexit 0\n" > "$1" && chmod +x "$1"' _ {} \;
 
 # Run opencode as an unprivileged user by default.
 RUN useradd -m -s /bin/bash opencode \

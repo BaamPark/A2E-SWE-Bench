@@ -69,16 +69,33 @@ Switched Dockerfile base image from `ubuntu:24.04` to `mcr.microsoft.com/playwri
 - Updated config to use local `playwright-mcp` command
 - **Result:** ❌ Still getting connection closed error
 
-## Current Status
-- Dockerfile: Using Microsoft Playwright base image v1.37.0
-- Config: Using local `playwright-mcp` command
-- Issue: MCP connection still closes, browser won't launch
-- Need: Further investigation into why Microsoft base image approach isn't working
+## Resolution (March 27, 2026)
 
-## Next Steps to Try
-1. Check if `playwright-mcp` is actually installed in the Microsoft base image
-2. Verify browser binaries exist and are accessible
-3. Check MCP server logs for detailed error messages
-4. Consider using a different Playwright version
-5. Debug MCP connection directly without opencode agent
-6. Check if there's a network/IPC issue between opencode and MCP server
+### Actual Root Cause
+The **full Chrome binary** (`chromium-1212/chrome-linux64/chrome`) crashes with SIGTRAP in Docker
+containers regardless of `--no-sandbox`, `--security-opt seccomp=unconfined`, or even `--privileged`.
+This is NOT a sandbox, seccomp, or crashpad issue — the binary itself is incompatible with the
+container runtime. No combination of flags can fix it.
+
+However, the **Chrome Headless Shell** binary (`chromium_headless_shell-1212/.../chrome-headless-shell`)
+works perfectly in the same container environment.
+
+### Fix Applied
+1. **Dockerfile**: Symlink `/opt/google/chrome/chrome` → `chrome-headless-shell` (not full Chrome)
+2. **opencode.json**: Use `--executable-path /opt/google/chrome/chrome` to force Playwright MCP
+   to use the headless shell via the symlink
+3. **opencode.json**: Disable `websearch` and `webfetch` tools for agents so they must use
+   Playwright MCP for browsing
+4. **Dockerfile**: Replace `chrome_crashpad_handler` with no-op as extra safety
+5. **README.md**: Add `--shm-size=2gb` to `docker run` commands
+
+### Verified Working
+```
+browser_navigate → https://www.youtube.com/ → Page Title: YouTube ✅
+browser_snapshot → Full page elements (Guide, Search, Sign in, Home, Shorts...) ✅
+```
+
+## Files Changed
+- `packages/opencode/Dockerfile` — use chrome-headless-shell, replace crashpad handler
+- `configuration_template/opencode.json` — `--executable-path`, disable websearch/webfetch
+- `README.md` — `--shm-size=2gb` in docker run commands

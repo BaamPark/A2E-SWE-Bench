@@ -57,7 +57,8 @@ OLLAMA_CONTEXT_LENGTH=200000 OLLAMA_HOST=0.0.0.0 ollama serve
 ### 4. Run OpenCode with host access to Ollama:
 ```bash
   docker run -it --rm \
-    -v /home/beomseok/sandbox/e2edev_02:/workspace \
+    --shm-size=2gb \
+    -v /home/beomseok/sandbox/test:/workspace \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v ./configuration_template:/.opencode \
     -v ./docs:/docs:ro \
@@ -71,6 +72,7 @@ OLLAMA_CONTEXT_LENGTH=200000 OLLAMA_HOST=0.0.0.0 ollama serve
 When docker default user is not root user.
 ```bash
 docker run -it --rm \
+    --shm-size=2gb \
     --user "$(id -u):$(id -g)" \
     -e HOME=/tmp/opencode-home \
     -v /home/beomseok/sandbox/test_new3:/workspace \

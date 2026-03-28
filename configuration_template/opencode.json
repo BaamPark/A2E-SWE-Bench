@@ -54,36 +54,36 @@
     "playwright": {
       "type": "local",
       "command": [
-        "npx",
-        "@playwright/mcp@0.0.68",
+        "playwright-mcp",
+        "--headless",
         "--no-sandbox",
-        "--headless"
+        "--executable-path", "/opt/google/chrome/chrome"
       ],
       "environment": {
-        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright",
-        "CRASHPAD_HANDLER_PATH": "/dev/null",
-        "CHROME_BREAKPAD_ENABLED": "0",
-        "GOOGLE_BREAKPAD": "0"
+        "PLAYWRIGHT_BROWSERS_PATH": "/ms-playwright"
       },
       "enabled": true
     }
   },
-"agent": {
+  "agent": {
     "build": {
       "mode": "primary",
-      "description": "General SWE agent for development tasks",
+      "description": "General SWE agent for development tasks. When you need to search the web or browse a website, use Playwright MCP tools (playwright_browser_navigate, playwright_browser_snapshot, playwright_browser_click, etc.) instead of websearch or webfetch.",
       "tools": {
-        "playwright_*": false
+        "websearch": false,
+        "webfetch": false
       }
     },
     "test": {
       "mode": "primary",
       "description": "Specialized agent for evaluating functional requirements via browser",
-      "prompt": "You are a QA agent. Your job is to evaluate functional requirements of web applications by browsing and interacting with them. Use Playwright tools to navigate, fill forms, click elements, and verify behavior. Always run browser actions in no-sandbox mode.",
+      "prompt": "You are a QA agent. Your job is to evaluate functional requirements of web applications by browsing and interacting with them. Use Playwright tools to navigate, fill forms, click elements, and verify behavior.",
       "tools": {
         "write": false,
         "edit": false,
-        "bash": true
+        "bash": true,
+        "websearch": false,
+        "webfetch": false
       }
     }
   }
