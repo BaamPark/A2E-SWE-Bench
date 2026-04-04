@@ -6,7 +6,7 @@
       "name": "OpenAI",
       "models": {
         "gpt-5": {
-          "name": "gpt-5-mini-2025-08-07"
+          "name": "gpt-5-mini"
         }
       },
       "options": {
@@ -68,7 +68,7 @@
   "agent": {
     "build": {
       "mode": "primary",
-      "description": "General SWE agent for development tasks. When you need to search the web or browse a website, use Playwright MCP tools (playwright_browser_navigate, playwright_browser_snapshot, playwright_browser_click, etc.) instead of websearch or webfetch.",
+      "description": "default.",
       "tools": {
         "websearch": false,
         "webfetch": false

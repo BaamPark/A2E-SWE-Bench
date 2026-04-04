@@ -58,7 +58,7 @@ OLLAMA_CONTEXT_LENGTH=200000 OLLAMA_HOST=0.0.0.0 ollama serve
 ```bash
   docker run -it --rm \
     --shm-size=2gb \
-    -v /home/beomseok/sandbox/test:/workspace \
+    -v /home/beomseok/sandbox/gpt_e2edev_02_oneshot:/workspace \
     -v /var/run/docker.sock:/var/run/docker.sock \
     -v ./configuration_template:/.opencode \
     -v ./docs:/docs:ro \
