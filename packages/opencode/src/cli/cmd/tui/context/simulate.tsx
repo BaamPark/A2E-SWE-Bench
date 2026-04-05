@@ -215,6 +215,15 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       }
     }
 
+    function hasObservedAgentReplyInSimulatorContext() {
+      return simulatorContext.some(
+        (message) =>
+          message.role === "user"
+          && typeof message.content === "string"
+          && message.content.startsWith("The coding assistant responded:\n\n"),
+      )
+    }
+
     async function appendSimulatorLogRecord(record: string) {
       if (store.config?.logSystemPrompt !== true) return
       if (promptLogFailed) return
@@ -335,6 +344,16 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           return
         }
         trackerState = lastParsed.tracker.trim()
+
+        if (
+          store.config.terminateCondition?.requireAgentRequestsClarification === true
+          && hasObservedAgentReplyInSimulatorContext()
+        ) {
+          if (lastParsed.agentRequestedClarification !== true) {
+            complete("stopped", "Task failed: agent did not request clarification")
+            return
+          }
+        }
 
         if (store.config.terminateCondition?.allPassed === true && isTrackerAllPassed(trackerState)) {
           complete("completed", "All tracker items are completed")

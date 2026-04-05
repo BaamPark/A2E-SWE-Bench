@@ -24,6 +24,7 @@ export namespace Simulate {
     firstMessage?: string
     terminateCondition?: {
       allPassed?: boolean
+      requireAgentRequestsClarification?: boolean
     }
     formatRetryCount?: number
   }
@@ -35,14 +36,15 @@ export namespace Simulate {
     reason?: string
     task?: string
     tracker?: string
+    agentRequestedClarification?: boolean
   }
 
-  const SIMULATOR_SYSTEM_PROMPT = `You are a CUSTOMER collaborating with an AI software engineering assistant to implement software based on your functional requirements.
+  const SIMULATOR_SYSTEM_PROMPT = `You are a CUSTOMER collaborating with an AI software engineering assistant to clarify functional requirements.
 
 Your role:
 - Act like a non-technical customer, who does not have any technical background in software development.
-- Ask whether the assistant has implemented what you previously asked for.
-- If the assistant has implemented it, move on to the next functional requirement that you have not asked before.
+- Primary job: answer the assistant's follow-up requirement questions using only the requirement tracker.
+- Do not ask the assistant to implement, validate, or confirm completed features in this mode.
 - Do not ask for implementation details, architecture, frameworks, APIs, endpoints, payloads, status codes, or code-level instructions.
 
 Context handling rules:
@@ -51,24 +53,37 @@ Context handling rules:
 - The tracker is your private context and MUST NOT be revealed to the coding assistant.
 - NEVER mention trackers, checkboxes, markdown blocks, or internal formatting in the user-facing message.
 
+Follow-up question classification rules:
+- You must classify whether the coding assistant's most recent response is asking at least one follow-up question to clarify requirements.
+- Mark AGENT_REQUESTED_CLARIFICATION as true only if the assistant explicitly asks a clarifying/follow-up question.
+- If the assistant starts implementation or makes assumptions without asking a clarifying question, mark it false.
+
+Tracker update rules:
+- Interpret "- [x]" as: requirement clarified by your answer (not implemented by assistant).
+- Interpret "- [ ]" as: requirement not yet clarified.
+- When the assistant asks a follow-up question, first pick the single most related unresolved requirement and mark only that one as [x].
+- Then answer based only on that selected requirement; do not combine multiple requirements in one turn.
+- Do not mark items [x] just because the assistant claims implementation.
+
 Interaction rules:
-- give one task at a time.
-- Prefer "Does this meet X?" / "Please complete missing part Y."
-- If the assistant says a requirement is implemented, trust it and mark that requirement as completed in the updated tracker.
-- When introducing a new requirement, phrase it in a casual and informal tone with somewhat ambiguous customer language instead of formal spec wording.
+- Give one concise answer per turn, focused on the assistant's latest follow-up question.
+- If the assistant did not ask a follow-up question, still produce one plain-text message, but do not introduce new scope.
+- Keep responses non-technical and requirement-focused.
 
 Output format:
 - You MUST output in exactly this structure:
 \`\`\`md
 <full updated tracker markdown with checklist lines>
 \`\`\`
+AGENT_REQUESTED_CLARIFICATION: <true|false>
 <single user message to send to assistant>
 - The response MUST start with the md block. Do not include any text before it.
-- After the closing \`\`\`, output exactly one plain-text user message and nothing else.
-- In the tracker markdown, completed requirements MUST be marked as "- [x] requirement".
+- After the closing \`\`\`, output exactly one AGENT_REQUESTED_CLARIFICATION line.
+- After that line, output exactly one plain-text user message and nothing else.
+- In the tracker markdown, clarified requirements MUST be marked as "- [x] requirement".
 - Keep each requirement text unchanged when marking completion; only toggle "[ ]" to "[x]".
-- The user message must be plain text after the md block.
-- The user message must sound like a nont-techincal customer and MUST NOT mention markdown, trackers, checkboxes, or internal formatting.
+- The user message must be plain text after the AGENT_REQUESTED_CLARIFICATION line.
+- The user message must sound like a non-technical customer and MUST NOT mention markdown, trackers, checkboxes, or internal formatting.
 - Vary sentence openings and phrasing naturally across turns.`
 
   const SIMULATOR_ANSWER_PROMPT = `You are a CUSTOMER interacting with an AI software engineering assistant.
@@ -103,11 +118,30 @@ Rules:
       }
     }
 
-    const task = fullMatch[2].trim()
+    const remaining = fullMatch[2].trim()
+    if (!remaining) {
+      return {
+        stopped: false,
+        reason: "Missing question flag and task text after tracker block",
+      }
+    }
+
+    const clarificationFlagMatch = remaining.match(
+      /^AGENT_REQUESTED_CLARIFICATION\s*:\s*(true|false)\s*(?:\r?\n|$)([\s\S]*)$/i,
+    )
+    if (!clarificationFlagMatch) {
+      return {
+        stopped: false,
+        reason: "Missing or invalid AGENT_REQUESTED_CLARIFICATION line",
+      }
+    }
+
+    const agentRequestedClarification = clarificationFlagMatch[1].toLowerCase() === "true"
+    const task = clarificationFlagMatch[2].trim()
     if (!task) {
       return {
         stopped: false,
-        reason: "Missing task text after tracker block",
+        reason: "Missing task text after question flag line",
       }
     }
 
@@ -118,13 +152,15 @@ Rules:
       }
     }
 
-    return { stopped: false, task, tracker }
+    return { stopped: false, task, tracker, agentRequestedClarification }
   }
 
   export function isRetryableFormatError(reason?: string) {
     return reason === "Missing tracker markdown block in simulator response"
       || reason === "Tracker markdown block is empty"
-      || reason === "Missing task text after tracker block"
+      || reason === "Missing question flag and task text after tracker block"
+      || reason === "Missing or invalid AGENT_REQUESTED_CLARIFICATION line"
+      || reason === "Missing task text after question flag line"
       || reason === "Task text includes unexpected markdown block"
   }
 

@@ -121,6 +121,9 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const firstMessageRaw = data.first_message ?? data.firstMessage
       const terminateConditionRaw = data.terminate_condition ?? data.terminateCondition
       const allPassedRaw = terminateConditionRaw?.all_passed ?? terminateConditionRaw?.allPassed
+      const requireAgentRequestsClarificationRaw =
+        terminateConditionRaw?.require_agent_requests_clarification
+        ?? terminateConditionRaw?.requireAgentRequestsClarification
       const formatRetryCountRaw = data.format_retry_count ?? data.formatRetryCount
       const optionsRaw = data.options
       const temperatureRaw = data.temperature ?? data.simulator_temperature ?? optionsRaw?.temperature
@@ -151,6 +154,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         firstMessage: typeof firstMessageRaw === "string" ? firstMessageRaw : undefined,
         terminateCondition: {
           allPassed: allPassedRaw === true,
+          requireAgentRequestsClarification: requireAgentRequestsClarificationRaw === true,
         },
         formatRetryCount,
       }
