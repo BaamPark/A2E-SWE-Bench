@@ -583,7 +583,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         const transcript = formatTranscript(
           sessionData,
           sessionMessages.map((msg) => ({ info: msg.info, parts: msg.parts })),
-          { thinking: false, toolDetails: false, assistantMetadata: false },
+          { thinking: false, toolDetails: true, assistantMetadata: false },
         )
         const filename = `session-${sessionData.id.slice(0, 8)}.md`
         const filepath = path.join(process.cwd(), filename)
