@@ -118,6 +118,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         data.tracker_path ?? data.trackerPath ?? data.tracker ?? data.external_context ?? data.externalContext
       const logSystemPromptRaw = data.log_system_prompt ?? data.logSystemPrompt
       const logMemoryParserRaw = data.log_memory_parser ?? data.logMemoryParser ?? data.loger
+      const logQuestionAnswerRaw = data.log_question_answer ?? data.logQuestionAnswer
       const firstMessageRaw = data.first_message ?? data.firstMessage
       const terminateConditionRaw = data.terminate_condition ?? data.terminateCondition
       const allPassedRaw = terminateConditionRaw?.all_passed ?? terminateConditionRaw?.allPassed
@@ -151,6 +152,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         trackerPath: String(trackerPath),
         logSystemPrompt: logSystemPromptRaw === true,
         logMemoryParser: logMemoryParserRaw === true,
+        logQuestionAnswer: logQuestionAnswerRaw === true,
         firstMessage: typeof firstMessageRaw === "string" ? firstMessageRaw : undefined,
         terminateCondition: {
           allPassed: allPassedRaw === true,

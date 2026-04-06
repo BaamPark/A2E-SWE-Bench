@@ -32,6 +32,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     const DEFAULT_TRACKER_FILE_PATH = "/docs/req_tracker.md"
     const SIMULATOR_PROMPT_LOG_PATH = "/workspace/simulator-system-prompt.log"
     const SIMULATOR_MEMORY_PARSER_LOG_PATH = "/workspace/simulator-memory-parser.log"
+    const SIMULATOR_QUESTION_ANSWER_LOG_PATH = "/workspace/simulator-question-answer.log"
     const sdk = useSDK()
     const sync = useSync()
     const local = useLocal()
@@ -56,6 +57,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     let trackerState = ""
     let promptLogFailed = false
     let parserLogFailed = false
+    let questionAnswerLogFailed = false
     let seedFirstPrompt = false
     let seedFirstPromptTask: string | null = null
     function reset() {
@@ -77,6 +79,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       trackerState = ""
       promptLogFailed = false
       parserLogFailed = false
+      questionAnswerLogFailed = false
       seedFirstPrompt = false
       seedFirstPromptTask = null
     }
@@ -90,6 +93,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       trackerState = ""
       promptLogFailed = false
       parserLogFailed = false
+      questionAnswerLogFailed = false
 
       batch(() => {
         setStore("active", true)
@@ -249,6 +253,21 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         toast.show({
           variant: "warning",
           message: `Failed to write simulator parser log: ${SIMULATOR_MEMORY_PARSER_LOG_PATH}`,
+          duration: 4000,
+        })
+      }
+    }
+
+    async function appendQuestionAnswerLogRecord(record: string) {
+      if (store.config?.logQuestionAnswer !== true) return
+      if (questionAnswerLogFailed) return
+      try {
+        await fs.appendFile(SIMULATOR_QUESTION_ANSWER_LOG_PATH, record, "utf8")
+      } catch {
+        questionAnswerLogFailed = true
+        toast.show({
+          variant: "warning",
+          message: `Failed to write simulator question-answer log: ${SIMULATOR_QUESTION_ANSWER_LOG_PATH}`,
           duration: 4000,
         })
       }
@@ -422,56 +441,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       await appendSimulatorLogRecord(record)
     }
 
-    function pickAnswerFromContext(questionText: string, options: string[]) {
-      if (options.length === 0) return null
-      const haystack = `${questionText}\n${trackerState}`.toLowerCase()
-      for (const option of options) {
-        const needle = option.toLowerCase()
-        if (needle && haystack.includes(needle)) return option
-      }
-      return options[0]
-    }
-
-    async function generateCustomAnswer(questionText: string, multiple: boolean) {
-      const config = store.config
-      if (!config) {
-        return [
-          `auto-answer fallback: hasConfig=${Boolean(config)} hasAbort=${Boolean(
-            abortController,
-          )} (no model call)`,
-        ]
-      }
-      let answerText = ""
-      try {
-        const directory = sync.data.path.directory
-        if (!directory) throw new Error("Project directory not available")
-        const signal = abortController?.signal ?? new AbortController().signal
-        answerText = await Instance.provide({
-          directory,
-          init: InstanceBootstrap,
-          fn: () =>
-            Simulate.generateAnswer(config, questionText, trackerState || null, signal),
-        })
-      } catch (err) {
-        const message = err instanceof Error ? err.message : "Unknown error"
-        toast.show({
-          variant: "error",
-          message: `Simulation auto-answer failed: ${message}`,
-          duration: 5000,
-        })
-        return [`Simulation auto-answer failed: ${message}`]
-      }
-      if (!answerText) return ["answer text is empty"]
-      if (multiple) {
-        const parts = answerText
-          .split(/[\n,]+/)
-          .map((part) => part.trim())
-          .filter(Boolean)
-        return parts.length > 0 ? parts : [answerText.trim()]
-      }
-      return [answerText.trim()]
-    }
-
     async function autoAnswerQuestion(request: {
       id: string
       questions: Array<{
@@ -483,23 +452,85 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     }) {
       if (!store.active || !store.sessionID) return
       await ensureTrackerState()
-      const answers = await Promise.all(
-        request.questions.map(async (q) => {
-          if (q.custom !== false) {
-            return generateCustomAnswer(q.question, q.multiple === true)
-          }
+      const answers: string[][] = []
+      for (const q of request.questions) {
         const options = (q.options ?? []).map((o) => o.label).filter((o) => o)
-        const haystack = `${q.question}\n${trackerState}`.toLowerCase()
-        if (q.multiple) {
-          const picked = options.filter((opt) => haystack.includes(opt.toLowerCase()))
-          if (picked.length > 0) return picked
-          return options.length > 0 ? [options[0]] : q.custom === false ? [] : ["Not specified"]
+        const trackerBefore = trackerState
+        let decision: Simulate.QuestionToolDecision | null = null
+        try {
+          const directory = sync.data.path.directory
+          if (!directory) throw new Error("Project directory not available")
+          const signal = abortController?.signal ?? new AbortController().signal
+          decision = await Instance.provide({
+            directory,
+            init: InstanceBootstrap,
+            fn: () =>
+              Simulate.generateQuestionToolDecision(
+                store.config!,
+                {
+                  question: q.question,
+                  tracker: trackerState,
+                  options,
+                  multiple: q.multiple === true,
+                  custom: q.custom !== false,
+                },
+                signal,
+              ),
+          })
+        } catch (err) {
+          const message = err instanceof Error ? err.message : "Unknown error"
+          toast.show({
+            variant: "error",
+            message: `Simulation question decision failed: ${message}`,
+            duration: 5000,
+          })
         }
-        const picked = pickAnswerFromContext(q.question, options)
-        if (picked) return [picked]
-        return q.custom === false ? [] : ["Not specified"]
-        }),
-      )
+
+        trackerState = decision?.updatedTracker?.trim() ? decision.updatedTracker.trim() : trackerState
+        let resolvedAnswer: string[] = []
+
+        if (q.custom !== false) {
+          resolvedAnswer = (decision?.answer ?? []).filter(Boolean)
+          if (resolvedAnswer.length === 0) {
+            resolvedAnswer = ["I don't have a strong preference. Please choose a sensible default."]
+          }
+          if (q.multiple !== true && resolvedAnswer.length > 1) {
+            resolvedAnswer = [resolvedAnswer[0]]
+          }
+        } else if (options.length > 0) {
+          const fromDecision = (decision?.answer ?? []).filter((item) => options.includes(item))
+          if (q.multiple === true) {
+            resolvedAnswer = fromDecision.length > 0 ? fromDecision : [options[0]]
+          } else {
+            resolvedAnswer = [fromDecision[0] ?? options[0]]
+          }
+        } else {
+          resolvedAnswer = decision?.answer ?? []
+        }
+
+        answers.push(resolvedAnswer)
+        const record = [
+          "============================================================",
+          `time: ${new Date().toISOString()}`,
+          `session: ${store.sessionID ?? "unknown"}`,
+          `request_id: ${request.id}`,
+          `question: ${q.question}`,
+          `custom: ${q.custom !== false ? "true" : "false"}`,
+          `multiple: ${q.multiple === true ? "true" : "false"}`,
+          `requested_clarification: ${decision?.requestedClarification === true ? "true" : "false"}`,
+          `mark_applied: ${decision?.markApplied === true ? "true" : "false"}`,
+          `selected_requirement: ${decision?.selectedRequirement ?? ""}`,
+          `answer: ${resolvedAnswer.join(" | ")}`,
+          "",
+          "tracker_before:",
+          trackerBefore,
+          "",
+          "tracker_after:",
+          trackerState,
+          "",
+        ].join("\n")
+        await appendQuestionAnswerLogRecord(record)
+      }
 
       sdk.client.question.reply({
         requestID: request.id,

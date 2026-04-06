@@ -7,6 +7,7 @@
     "external_context": "/docs/E2EDev_sampled/E2ESD_Bench_02/requirement.md",
     "log_system_prompt": true,
     "log_memory_parser": true,
+    "log_question_answer": true,
     "format_retry_count": 1,
     "terminate_condition": {
         "all_passed": true,

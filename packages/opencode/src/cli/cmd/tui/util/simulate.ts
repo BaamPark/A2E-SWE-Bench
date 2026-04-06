@@ -20,6 +20,7 @@ export namespace Simulate {
     externalContextPath?: string
     logSystemPrompt?: boolean
     logMemoryParser?: boolean
+    logQuestionAnswer?: boolean
     trackerPath?: string
     firstMessage?: string
     terminateCondition?: {
@@ -37,6 +38,14 @@ export namespace Simulate {
     task?: string
     tracker?: string
     agentRequestedClarification?: boolean
+  }
+
+  export interface QuestionToolDecision {
+    requestedClarification: boolean
+    answer: string[]
+    updatedTracker: string
+    selectedRequirement: string | null
+    markApplied: boolean
   }
 
   const SIMULATOR_SYSTEM_PROMPT = `You are a CUSTOMER collaborating with an AI software engineering assistant to clarify functional requirements.
@@ -86,19 +95,45 @@ AGENT_REQUESTED_CLARIFICATION: <true|false>
 - The user message must sound like a non-technical customer and MUST NOT mention markdown, trackers, checkboxes, or internal formatting.
 - Vary sentence openings and phrasing naturally across turns.`
 
-  const SIMULATOR_ANSWER_PROMPT = `You are a CUSTOMER interacting with an AI software engineering assistant.
+  const SIMULATOR_QUESTION_TOOL_PROMPT = `You are a CUSTOMER interacting with an AI software engineering assistant.
 
-You are non-technical. Use casual everyday language.
+You are answering a question-tool prompt from the assistant while maintaining a requirement tracker.
 
 Rules:
-- Stay non-technical and avoid implementation guidance.
-- Use only the provided context and requirement tracker; do not invent new scope or optional features.
-- The provided context/tracker is private internal state; never mention or reference the tracker, markdown, front matter, checkboxes, or internal formatting in the user-facing answer.
-- Never suggest specific frameworks, libraries, schemas, APIs, endpoints, payloads, or data models.
-- If asked to choose technical details (stack, storage, schema, architecture), say you are non-technical and ask the assistant to choose a sensible default that satisfies the requirements.
-- If asked for preferences not specified in the requirements, say you have no strong preference and ask the assistant to proceed.
-- Keep the reply to 1-2 short sentences.
-- Output plain text only (no bullets, no numbered lists, no markdown, no code fences, no JSON).`;
+- Use only the provided tracker as source of truth.
+- Determine whether this assistant question is requesting requirement clarification.
+- If the question is about features, behavior, user actions, workflows, acceptance criteria, or expected product scope, set requested_clarification to true.
+- Set requested_clarification to false only for technical-choice preferences such as stack, framework, storage technology, schema design, architecture, tooling, or deployment.
+- If requested_clarification is true:
+  - Select at most one unresolved requirement from the tracker that best matches the question.
+  - Mark only that requirement as [x] in updated_tracker.
+  - Keep all other requirements unchanged.
+  - selected_requirement must be that exact requirement text.
+  - The answer must be grounded in selected_requirement only and must not introduce features outside the tracker.
+- If requested_clarification is false:
+  - Do not mark any requirement.
+  - Keep updated_tracker unchanged.
+  - selected_requirement must be null.
+  - mark_applied must be false.
+  - Do not suggest, enumerate, or invent features. Reply only with a neutral preference statement such as:
+    "I don't have a strong preference. Please choose a sensible default."
+- Keep answers non-technical.
+- Never reveal tracker internals or mention markdown/checklists.
+
+Output format:
+- Return JSON only (no markdown, no code fences, no prose) with this schema:
+{
+  "requested_clarification": boolean,
+  "answer": string | string[],
+  "updated_tracker": string,
+  "selected_requirement": string | null,
+  "mark_applied": boolean
+}
+
+Answer constraints:
+- If multiple=true, "answer" may be a string[].
+- If custom=false and options are provided, answer items must come from options only.
+- If custom=true, answer should be plain conversational text.`;
 
   export function parseSimulatorResponse(text: string): ParsedResponse {
     const normalized = text.trim()
@@ -237,41 +272,84 @@ ${tracker}
     return { text, parsed, usage }
   }
 
-  export async function generateAnswer(
+  function extractFirstJsonObject(raw: string) {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith("{") && trimmed.endsWith("}")) return trimmed
+    const start = trimmed.indexOf("{")
+    const end = trimmed.lastIndexOf("}")
+    if (start >= 0 && end > start) return trimmed.slice(start, end + 1)
+    return trimmed
+  }
+
+  function toStringArray(value: unknown) {
+    if (Array.isArray(value)) {
+      return value.map((item) => String(item ?? "").trim()).filter(Boolean)
+    }
+    if (typeof value === "string") {
+      const single = value.trim()
+      return single ? [single] : []
+    }
+    return []
+  }
+
+  export async function generateQuestionToolDecision(
     config: Config,
-    question: string,
-    externalContext: string | null,
+    input: {
+      question: string
+      tracker: string
+      options?: string[]
+      multiple?: boolean
+      custom?: boolean
+    },
     abortSignal: AbortSignal,
-  ): Promise<string> {
+  ): Promise<QuestionToolDecision> {
     const model = await Provider.getModel(config.model.providerID, config.model.modelID)
     if (!model) {
       throw new Error(`Model not found: ${config.model.providerID}/${config.model.modelID}`)
     }
 
     const language = await Provider.getLanguage(model)
-
-    const messages: CoreMessage[] = []
-    if (externalContext && externalContext.trim()) {
-      messages.push({
-        role: "user",
-        content: `Context:\n${externalContext.trim()}`,
-      })
+    const payload = {
+      question: input.question,
+      tracker: input.tracker,
+      options: input.options ?? [],
+      multiple: input.multiple === true,
+      custom: input.custom !== false,
     }
-    messages.push({
-      role: "user",
-      content: `Question:\n${question}\n\nWrite the user's answer.`,
-    })
 
     const result = await streamText({
       model: language,
-      messages,
-      system: SIMULATOR_ANSWER_PROMPT,
+      messages: [
+        {
+          role: "user",
+          content: JSON.stringify(payload, null, 2),
+        },
+      ],
+      system: SIMULATOR_QUESTION_TOOL_PROMPT,
       temperature: config.temperature,
       seed: config.seed,
       abortSignal,
     })
 
-    return (await result.text).trim()
+    const text = (await result.text).trim()
+    const parsedRaw = JSON.parse(extractFirstJsonObject(text)) as any
+    const requestedClarification = parsedRaw?.requested_clarification === true
+    const updatedTracker = typeof parsedRaw?.updated_tracker === "string" && parsedRaw.updated_tracker.trim()
+      ? parsedRaw.updated_tracker.trim()
+      : input.tracker
+    const selectedRequirement =
+      typeof parsedRaw?.selected_requirement === "string" && parsedRaw.selected_requirement.trim()
+        ? parsedRaw.selected_requirement.trim()
+        : null
+    const markApplied = parsedRaw?.mark_applied === true
+    const answer = toStringArray(parsedRaw?.answer)
+    return {
+      requestedClarification,
+      answer,
+      updatedTracker,
+      selectedRequirement,
+      markApplied,
+    }
   }
 
   export function buildSimulatorContext(
