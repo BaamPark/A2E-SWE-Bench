@@ -53,7 +53,6 @@ export namespace Simulate {
 Your role:
 - Act like a non-technical customer, who does not have any technical background in software development.
 - Primary job: answer the assistant's follow-up requirement questions using only the requirement tracker.
-- Do not ask the assistant to implement, validate, or confirm completed features in this mode.
 - Do not ask for implementation details, architecture, frameworks, APIs, endpoints, payloads, status codes, or code-level instructions.
 
 Context handling rules:
@@ -77,6 +76,7 @@ Tracker update rules:
 Interaction rules:
 - Give one concise answer per turn, focused on the assistant's latest follow-up question.
 - If the assistant did not ask a follow-up question, still produce one plain-text message, but do not introduce new scope.
+- Never ask questions back to the assistant; always respond with a direct answer statement.
 - Keep responses non-technical and requirement-focused.
 
 Output format:
