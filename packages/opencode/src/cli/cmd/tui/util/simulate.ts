@@ -21,10 +21,11 @@ export namespace Simulate {
     logSystemPrompt?: boolean
     logMemoryParser?: boolean
     logQuestionAnswer?: boolean
+    requirementsPath?: string
+    // Backward compatibility alias for old config key.
     trackerPath?: string
     firstMessage?: string
     terminateCondition?: {
-      allPassed?: boolean
       requireAgentRequestsClarification?: boolean
     }
     formatRetryCount?: number
@@ -36,42 +37,39 @@ export namespace Simulate {
     stopped: boolean
     reason?: string
     task?: string
-    tracker?: string
+    selectedRequirement?: string | null
     agentRequestedClarification?: boolean
   }
 
   export interface QuestionToolDecision {
     requestedClarification: boolean
     answer: string[]
-    updatedTracker: string
     selectedRequirement: string | null
-    markApplied: boolean
   }
 
   const SIMULATOR_SYSTEM_PROMPT = `You are a CUSTOMER collaborating with an AI software engineering assistant to clarify functional requirements.
 
 Your role:
 - Act like a non-technical customer, who does not have any technical background in software development.
-- Primary job: answer the assistant's follow-up requirement questions using only the requirement tracker.
+- Primary job: answer the assistant's follow-up requirement questions using only the requirements list.
 - Do not ask for implementation details, architecture, frameworks, APIs, endpoints, payloads, status codes, or code-level instructions.
 
 Context handling rules:
-- You will be given the current requirement tracker.
-- Use only the tracker as source of truth.
-- The tracker is your private context and MUST NOT be revealed to the coding assistant.
-- NEVER mention trackers, checkboxes, markdown blocks, or internal formatting in the user-facing message.
+- You will be given the current requirements list.
+- Use only the requirements list as source of truth.
+- The requirements list is your private context and MUST NOT be revealed to the coding assistant.
+- NEVER mention requirements list internals, checkboxes, markdown blocks, or internal formatting in the user-facing message.
 
 Follow-up question classification rules:
 - You must classify whether the coding assistant's most recent response is asking at least one follow-up question to clarify requirements.
 - Mark AGENT_REQUESTED_CLARIFICATION as true only if the assistant explicitly asks a clarifying/follow-up question.
 - If the assistant starts implementation or makes assumptions without asking a clarifying question, mark it false.
 
-Tracker update rules:
-- Interpret "- [x]" as: requirement clarified by your answer (not implemented by assistant).
-- Interpret "- [ ]" as: requirement not yet clarified.
-- When the assistant asks a follow-up question, first pick the single most related unresolved requirement and mark only that one as [x].
+Requirement selection rules:
+- Use the provided requirements list only as reference context.
+- Do not modify, rewrite, or track requirement completion state.
+- If the assistant asks a follow-up clarification question, select one most-related requirement for this turn and report it in SELECTED_REQUIREMENT.
 - Then answer based only on that selected requirement; do not combine multiple requirements in one turn.
-- Do not mark items [x] just because the assistant claims implementation.
 
 Interaction rules:
 - Give one concise answer per turn, focused on the assistant's latest follow-up question.
@@ -81,53 +79,44 @@ Interaction rules:
 
 Output format:
 - You MUST output in exactly this structure:
-\`\`\`md
-<full updated tracker markdown with checklist lines>
-\`\`\`
 AGENT_REQUESTED_CLARIFICATION: <true|false>
+SELECTED_REQUIREMENT: <exact requirement text | null>
 <single user message to send to assistant>
-- The response MUST start with the md block. Do not include any text before it.
-- After the closing \`\`\`, output exactly one AGENT_REQUESTED_CLARIFICATION line.
-- After that line, output exactly one plain-text user message and nothing else.
-- In the tracker markdown, clarified requirements MUST be marked as "- [x] requirement".
-- Keep each requirement text unchanged when marking completion; only toggle "[ ]" to "[x]".
-- The user message must be plain text after the AGENT_REQUESTED_CLARIFICATION line.
-- The user message must sound like a non-technical customer and MUST NOT mention markdown, trackers, checkboxes, or internal formatting.
+- The response MUST start with the AGENT_REQUESTED_CLARIFICATION line. Do not include any text before it.
+- After AGENT_REQUESTED_CLARIFICATION, output exactly one SELECTED_REQUIREMENT line.
+- If AGENT_REQUESTED_CLARIFICATION is true, SELECTED_REQUIREMENT must be one exact requirement text from the requirements list.
+- If AGENT_REQUESTED_CLARIFICATION is false, SELECTED_REQUIREMENT must be null.
+- After those two lines, output exactly one plain-text user message and nothing else.
+- The user message must be plain text after the SELECTED_REQUIREMENT line.
+- The user message must sound like a non-technical customer and MUST NOT mention markdown, requirements list internals, checkboxes, or internal formatting.
 - Vary sentence openings and phrasing naturally across turns.`
 
   const SIMULATOR_QUESTION_TOOL_PROMPT = `You are a CUSTOMER interacting with an AI software engineering assistant.
 
-You are answering a question-tool prompt from the assistant while maintaining a requirement tracker.
+You are answering a question-tool prompt from the assistant while using a requirements list.
 
 Rules:
-- Use only the provided tracker as source of truth.
+- Use only the provided requirements list as source of truth.
 - Determine whether this assistant question is requesting requirement clarification.
 - If the question is about features, behavior, user actions, workflows, acceptance criteria, or expected product scope, set requested_clarification to true.
 - Set requested_clarification to false only for technical-choice preferences such as stack, framework, storage technology, schema design, architecture, tooling, or deployment.
 - If requested_clarification is true:
-  - Select at most one unresolved requirement from the tracker that best matches the question.
-  - Mark only that requirement as [x] in updated_tracker.
-  - Keep all other requirements unchanged.
+  - Select at most one requirement from the requirements list that best matches the question.
   - selected_requirement must be that exact requirement text.
-  - The answer must be grounded in selected_requirement only and must not introduce features outside the tracker.
+  - The answer must be grounded in selected_requirement only and must not introduce features outside the requirements list.
 - If requested_clarification is false:
-  - Do not mark any requirement.
-  - Keep updated_tracker unchanged.
   - selected_requirement must be null.
-  - mark_applied must be false.
   - Do not suggest, enumerate, or invent features. Reply only with a neutral preference statement such as:
     "I don't have a strong preference. Please choose a sensible default."
 - Keep answers non-technical.
-- Never reveal tracker internals or mention markdown/checklists.
+- Never reveal requirements list internals or mention markdown/checklists.
 
 Output format:
 - Return JSON only (no markdown, no code fences, no prose) with this schema:
 {
   "requested_clarification": boolean,
   "answer": string | string[],
-  "updated_tracker": string,
-  "selected_requirement": string | null,
-  "mark_applied": boolean
+  "selected_requirement": string | null
 }
 
 Answer constraints:
@@ -135,33 +124,19 @@ Answer constraints:
 - If custom=false and options are provided, answer items must come from options only.
 - If custom=true, answer should be plain conversational text.`;
 
-  export function parseSimulatorResponse(text: string): ParsedResponse {
+  function extractRequirementItems(tracker: string) {
+    return tracker
+      .split(/\r?\n/)
+      .map((line) => {
+        const match = line.match(/^\s*-\s*(?:\[(?:\s|x|X)\]\s*)?(.+?)\s*$/)
+        return match?.[1]?.trim() ?? null
+      })
+      .filter((line): line is string => Boolean(line))
+  }
+
+  export function parseSimulatorResponse(text: string, tracker?: string): ParsedResponse {
     const normalized = text.trim()
-    const fullMatch = normalized.match(/^```(?:md|markdown)?\s*([\s\S]*?)```\s*([\s\S]*)$/i)
-    if (!fullMatch) {
-      return {
-        stopped: false,
-        reason: "Missing tracker markdown block in simulator response",
-      }
-    }
-
-    const tracker = fullMatch[1].trim()
-    if (!tracker) {
-      return {
-        stopped: false,
-        reason: "Tracker markdown block is empty",
-      }
-    }
-
-    const remaining = fullMatch[2].trim()
-    if (!remaining) {
-      return {
-        stopped: false,
-        reason: "Missing question flag and task text after tracker block",
-      }
-    }
-
-    const clarificationFlagMatch = remaining.match(
+    const clarificationFlagMatch = normalized.match(
       /^AGENT_REQUESTED_CLARIFICATION\s*:\s*(true|false)\s*(?:\r?\n|$)([\s\S]*)$/i,
     )
     if (!clarificationFlagMatch) {
@@ -172,11 +147,56 @@ Answer constraints:
     }
 
     const agentRequestedClarification = clarificationFlagMatch[1].toLowerCase() === "true"
-    const task = clarificationFlagMatch[2].trim()
+    const afterClarificationLine = clarificationFlagMatch[2].trim()
+    if (!afterClarificationLine) {
+      return {
+        stopped: false,
+        reason: "Missing SELECTED_REQUIREMENT line and task text after question flag line",
+      }
+    }
+
+    const selectedRequirementMatch = afterClarificationLine.match(
+      /^SELECTED_REQUIREMENT\s*:\s*(.*)\s*(?:\r?\n|$)([\s\S]*)$/i,
+    )
+    if (!selectedRequirementMatch) {
+      return {
+        stopped: false,
+        reason: "Missing or invalid SELECTED_REQUIREMENT line",
+      }
+    }
+
+    const selectedRequirementRaw = selectedRequirementMatch[1].trim()
+    const selectedRequirement =
+      !selectedRequirementRaw || /^null$/i.test(selectedRequirementRaw) ? null : selectedRequirementRaw
+
+    if (agentRequestedClarification && !selectedRequirement) {
+      return {
+        stopped: false,
+        reason: "SELECTED_REQUIREMENT must be set when AGENT_REQUESTED_CLARIFICATION is true",
+      }
+    }
+    if (!agentRequestedClarification && selectedRequirement !== null) {
+      return {
+        stopped: false,
+        reason: "SELECTED_REQUIREMENT must be null when AGENT_REQUESTED_CLARIFICATION is false",
+      }
+    }
+
+    if (tracker && selectedRequirement) {
+        const requirements = extractRequirementItems(tracker)
+        if (requirements.length > 0 && !requirements.includes(selectedRequirement)) {
+          return {
+            stopped: false,
+            reason: "SELECTED_REQUIREMENT must match one exact requirement from requirements list",
+          }
+        }
+      }
+
+    const task = selectedRequirementMatch[2].trim()
     if (!task) {
       return {
         stopped: false,
-        reason: "Missing task text after question flag line",
+        reason: "Missing task text after SELECTED_REQUIREMENT line",
       }
     }
 
@@ -187,15 +207,17 @@ Answer constraints:
       }
     }
 
-    return { stopped: false, task, tracker, agentRequestedClarification }
+    return { stopped: false, task, selectedRequirement, agentRequestedClarification }
   }
 
   export function isRetryableFormatError(reason?: string) {
-    return reason === "Missing tracker markdown block in simulator response"
-      || reason === "Tracker markdown block is empty"
-      || reason === "Missing question flag and task text after tracker block"
-      || reason === "Missing or invalid AGENT_REQUESTED_CLARIFICATION line"
-      || reason === "Missing task text after question flag line"
+    return reason === "Missing or invalid AGENT_REQUESTED_CLARIFICATION line"
+      || reason === "Missing SELECTED_REQUIREMENT line and task text after question flag line"
+      || reason === "Missing or invalid SELECTED_REQUIREMENT line"
+      || reason === "SELECTED_REQUIREMENT must be set when AGENT_REQUESTED_CLARIFICATION is true"
+      || reason === "SELECTED_REQUIREMENT must be null when AGENT_REQUESTED_CLARIFICATION is false"
+      || reason === "SELECTED_REQUIREMENT must match one exact requirement from requirements list"
+      || reason === "Missing task text after SELECTED_REQUIREMENT line"
       || reason === "Task text includes unexpected markdown block"
   }
 
@@ -229,7 +251,7 @@ Answer constraints:
   function buildSystemPrompt(tracker: string) {
     return `${SIMULATOR_SYSTEM_PROMPT}
 
-Current requirement tracker:
+Current requirements list:
 \`\`\`md
 ${tracker}
 \`\`\`
@@ -263,7 +285,7 @@ ${tracker}
     })
 
     const text = await result.text
-    const parsed = parseSimulatorResponse(text)
+    const parsed = parseSimulatorResponse(text, tracker)
     const directUsage = normalizeUsage((result as any).usage)
     const resolvedUsage = directUsage ?? normalizeUsage(await Promise.resolve((result as any).usage))
     const totalUsage = normalizeUsage(await Promise.resolve((result as any).totalUsage))
@@ -334,21 +356,15 @@ ${tracker}
     const text = (await result.text).trim()
     const parsedRaw = JSON.parse(extractFirstJsonObject(text)) as any
     const requestedClarification = parsedRaw?.requested_clarification === true
-    const updatedTracker = typeof parsedRaw?.updated_tracker === "string" && parsedRaw.updated_tracker.trim()
-      ? parsedRaw.updated_tracker.trim()
-      : input.tracker
     const selectedRequirement =
       typeof parsedRaw?.selected_requirement === "string" && parsedRaw.selected_requirement.trim()
         ? parsedRaw.selected_requirement.trim()
         : null
-    const markApplied = parsedRaw?.mark_applied === true
     const answer = toStringArray(parsedRaw?.answer)
     return {
       requestedClarification,
       answer,
-      updatedTracker,
       selectedRequirement,
-      markApplied,
     }
   }
 

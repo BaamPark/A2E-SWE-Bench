@@ -29,7 +29,7 @@ export interface SimulationState {
 export const { use: useSimulate, provider: SimulateProvider } = createSimpleContext({
   name: "Simulate",
   init: () => {
-    const DEFAULT_TRACKER_FILE_PATH = "/docs/req_tracker.md"
+    const DEFAULT_REQUIREMENTS_FILE_PATH = "/docs/req_tracker.md"
     const SIMULATOR_PROMPT_LOG_PATH = "/workspace/simulator-system-prompt.log"
     const SIMULATOR_MEMORY_PARSER_LOG_PATH = "/workspace/simulator-memory-parser.log"
     const SIMULATOR_QUESTION_ANSWER_LOG_PATH = "/workspace/simulator-question-answer.log"
@@ -53,8 +53,8 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     let simulatorContext: CoreMessage[] = []
     let pendingAgentMessageID: string | null = null
     let pendingAssistantContent: string | null = null
-    let trackerLoaded = false
-    let trackerState = ""
+    let requirementsLoaded = false
+    let requirementsContext = ""
     let promptLogFailed = false
     let parserLogFailed = false
     let questionAnswerLogFailed = false
@@ -75,8 +75,8 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       simulatorContext = []
       pendingAgentMessageID = null
       pendingAssistantContent = null
-      trackerLoaded = false
-      trackerState = ""
+      requirementsLoaded = false
+      requirementsContext = ""
       promptLogFailed = false
       parserLogFailed = false
       questionAnswerLogFailed = false
@@ -89,8 +89,8 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
 
       abortController = new AbortController()
       simulatorContext = []
-      trackerLoaded = false
-      trackerState = ""
+      requirementsLoaded = false
+      requirementsContext = ""
       promptLogFailed = false
       parserLogFailed = false
       questionAnswerLogFailed = false
@@ -134,7 +134,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       simulatorContext.push({
         role: "user",
         content:
-          "Now continue the session.\n\nWrite the next message as a real user, in casual, conversational plain text.\n\nFirst, look at the coding assistant's most recent response.\nCompare it against the current requirement tracker:\n- if the response does not satisfy the current item, is incomplete, or feels confusing, ask the assistant to fix or clarify it\n- if the response seems complete, move to the next unfinished requirement\n\nReturn the next user message using the required output format.",
+          "Now continue the session.\n\nWrite the next message as a real user, in casual, conversational plain text.\n\nFirst, look at the coding assistant's most recent response.\nIf it asks a clarification question, answer it directly using the requirements list as your only source of truth.\nIf it does not ask a clarification question, reply neutrally without introducing new scope.\n\nReturn the next user message using the required output format.",
       })
 
       toast.show({
@@ -190,12 +190,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           },
         ],
       })
-    }
-
-    function isTrackerAllPassed(tracker: string) {
-      const checklistLines = tracker.split(/\r?\n/).filter((line) => /^\s*-\s*\[(?:\s|x|X)\]\s+/.test(line))
-      if (checklistLines.length === 0) return false
-      return checklistLines.every((line) => /^\s*-\s*\[(?:x|X)\]\s+/.test(line))
     }
 
     function stripYamlFrontmatter(markdown: string) {
@@ -288,12 +282,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       setStore("status", "generating")
 
       try {
-        await ensureTrackerState()
-
-        if (store.config.terminateCondition?.allPassed === true && isTrackerAllPassed(trackerState)) {
-          complete("completed", "All tracker items are completed")
-          return
-        }
+        await ensureRequirementsContext()
 
         if (seedFirstPromptTask && turn === 1) {
           const task = seedFirstPromptTask
@@ -311,7 +300,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           const { text, parsed, usage } = await Instance.provide({
             directory,
             init: InstanceBootstrap,
-            fn: () => Simulate.generateTask(store.config!, simulatorContext, abortController!.signal, trackerState),
+            fn: () => Simulate.generateTask(store.config!, simulatorContext, abortController!.signal, requirementsContext),
           })
           if (usage?.total) setStore("simulatorCurrentTokens", usage.total)
           lastParsed = parsed
@@ -322,7 +311,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             `session: ${store.sessionID ?? "unknown"}`,
             `attempt: ${attempt}/${maxFormatRetry + 1}`,
             `parsed_reason: ${parsed.reason ?? ""}`,
-            `parsed_has_tracker: ${parsed.tracker ? "true" : "false"}`,
+            `parsed_selected_requirement: ${parsed.selectedRequirement ?? "null"}`,
             `parsed_has_task: ${parsed.task ? "true" : "false"}`,
             "",
             "simulator_output:",
@@ -358,12 +347,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           return
         }
 
-        if (!lastParsed.tracker || lastParsed.tracker.trim() === "") {
-          complete("stopped", "Simulator response did not include updated tracker")
-          return
-        }
-        trackerState = lastParsed.tracker.trim()
-
         if (
           store.config.terminateCondition?.requireAgentRequestsClarification === true
           && hasObservedAgentReplyInSimulatorContext()
@@ -372,11 +355,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             complete("stopped", "Task failed: agent did not request clarification")
             return
           }
-        }
-
-        if (store.config.terminateCondition?.allPassed === true && isTrackerAllPassed(trackerState)) {
-          complete("completed", "All tracker items are completed")
-          return
         }
 
         if (!lastParsed.task || lastParsed.task.trim() === "") {
@@ -401,34 +379,34 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       }
     }
 
-    async function ensureTrackerState() {
-      if (trackerLoaded) return
+    async function ensureRequirementsContext() {
+      if (requirementsLoaded) return
       const baseDir = sync.data.path.directory
       if (!baseDir) throw new Error("Project directory not available")
-      const configured = store.config?.trackerPath?.trim()
-      const trackerPath = configured
+      const configured = store.config?.requirementsPath?.trim() || store.config?.trackerPath?.trim()
+      const requirementsPath = configured
         ? path.isAbsolute(configured)
           ? configured
           : path.join(baseDir, configured)
-        : DEFAULT_TRACKER_FILE_PATH
+        : DEFAULT_REQUIREMENTS_FILE_PATH
       try {
-        const trackerRaw = await fs.readFile(trackerPath, "utf8")
+        const trackerRaw = await fs.readFile(requirementsPath, "utf8")
         const parsedTracker = parseTrackerDocument(trackerRaw)
-        trackerState = parsedTracker.tracker
+        requirementsContext = parsedTracker.tracker
         if (seedFirstPrompt && !seedFirstPromptTask) {
           seedFirstPromptTask = parsedTracker.prompt || store.config?.firstMessage?.trim() || null
         }
       } catch {
-        throw new Error(`Tracker file not found: ${trackerPath}`)
+        throw new Error(`Requirements file not found: ${requirementsPath}`)
       }
 
-      if (!trackerState) throw new Error(`Tracker file is empty: ${trackerPath}`)
+      if (!requirementsContext) throw new Error(`Requirements file is empty: ${requirementsPath}`)
 
-      trackerLoaded = true
+      requirementsLoaded = true
     }
 
     async function logSimulatorSystemPrompt(turn: number) {
-      const prompt = Simulate.systemPrompt(trackerState)
+      const prompt = Simulate.systemPrompt(requirementsContext)
       const record = [
         "============================================================",
         `time: ${new Date().toISOString()}`,
@@ -451,11 +429,10 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       }>
     }) {
       if (!store.active || !store.sessionID) return
-      await ensureTrackerState()
+      await ensureRequirementsContext()
       const answers: string[][] = []
       for (const q of request.questions) {
         const options = (q.options ?? []).map((o) => o.label).filter((o) => o)
-        const trackerBefore = trackerState
         let decision: Simulate.QuestionToolDecision | null = null
         try {
           const directory = sync.data.path.directory
@@ -469,7 +446,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
                 store.config!,
                 {
                   question: q.question,
-                  tracker: trackerState,
+                  tracker: requirementsContext,
                   options,
                   multiple: q.multiple === true,
                   custom: q.custom !== false,
@@ -485,8 +462,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             duration: 5000,
           })
         }
-
-        trackerState = decision?.updatedTracker?.trim() ? decision.updatedTracker.trim() : trackerState
         let resolvedAnswer: string[] = []
 
         if (q.custom !== false) {
@@ -518,15 +493,8 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           `custom: ${q.custom !== false ? "true" : "false"}`,
           `multiple: ${q.multiple === true ? "true" : "false"}`,
           `requested_clarification: ${decision?.requestedClarification === true ? "true" : "false"}`,
-          `mark_applied: ${decision?.markApplied === true ? "true" : "false"}`,
           `selected_requirement: ${decision?.selectedRequirement ?? ""}`,
           `answer: ${resolvedAnswer.join(" | ")}`,
-          "",
-          "tracker_before:",
-          trackerBefore,
-          "",
-          "tracker_after:",
-          trackerState,
           "",
         ].join("\n")
         await appendQuestionAnswerLogRecord(record)

@@ -10,7 +10,6 @@
     "log_question_answer": true,
     "format_retry_count": 1,
     "terminate_condition": {
-        "all_passed": true,
         "require_agent_requests_clarification": true
     }
 }

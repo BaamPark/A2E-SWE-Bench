@@ -29,7 +29,7 @@ function DialogSimulateContext(props: {
       {
         model: props.model,
         maxTurns: props.maxTurns,
-        trackerPath: path?.trim() || undefined,
+        requirementsPath: path?.trim() || undefined,
         logSystemPrompt: false,
       },
       props.initialPrompt,
@@ -114,14 +114,19 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const simulatorModelStr = data.simulator_model ?? data.simulatorModel ?? data.model ?? data.models
       const agentModelStr = data.agent_model ?? data.agentModel
       const maxTurns = Number(data.max_turns ?? data.maxTurns)
-      const trackerPath =
-        data.tracker_path ?? data.trackerPath ?? data.tracker ?? data.external_context ?? data.externalContext
+      const requirementsPath =
+        data.requirements_path
+        ?? data.requirementsPath
+        ?? data.tracker_path
+        ?? data.trackerPath
+        ?? data.tracker
+        ?? data.external_context
+        ?? data.externalContext
       const logSystemPromptRaw = data.log_system_prompt ?? data.logSystemPrompt
       const logMemoryParserRaw = data.log_memory_parser ?? data.logMemoryParser ?? data.loger
       const logQuestionAnswerRaw = data.log_question_answer ?? data.logQuestionAnswer
       const firstMessageRaw = data.first_message ?? data.firstMessage
       const terminateConditionRaw = data.terminate_condition ?? data.terminateCondition
-      const allPassedRaw = terminateConditionRaw?.all_passed ?? terminateConditionRaw?.allPassed
       const requireAgentRequestsClarificationRaw =
         terminateConditionRaw?.require_agent_requests_clarification
         ?? terminateConditionRaw?.requireAgentRequestsClarification
@@ -129,7 +134,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const optionsRaw = data.options
       const temperatureRaw = data.temperature ?? data.simulator_temperature ?? optionsRaw?.temperature
       const seedRaw = data.seed ?? data.simulator_seed ?? optionsRaw?.seed
-      if (!simulatorModelStr || !trackerPath || !Number.isFinite(maxTurns) || maxTurns < 1) return
+      if (!simulatorModelStr || !requirementsPath || !Number.isFinite(maxTurns) || maxTurns < 1) return
       const model = resolveModelRef(simulatorModelStr)
       if (!model) return
       const agentModel = agentModelStr ? resolveModelRef(agentModelStr) : undefined
@@ -149,13 +154,13 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         maxTurns,
         temperature,
         seed,
-        trackerPath: String(trackerPath),
+        requirementsPath: String(requirementsPath),
+        trackerPath: String(requirementsPath),
         logSystemPrompt: logSystemPromptRaw === true,
         logMemoryParser: logMemoryParserRaw === true,
         logQuestionAnswer: logQuestionAnswerRaw === true,
         firstMessage: typeof firstMessageRaw === "string" ? firstMessageRaw : undefined,
         terminateCondition: {
-          allPassed: allPassedRaw === true,
           requireAgentRequestsClarification: requireAgentRequestsClarificationRaw === true,
         },
         formatRetryCount,
