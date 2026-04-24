@@ -58,6 +58,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     let promptLogFailed = false
     let parserLogFailed = false
     let questionAnswerLogFailed = false
+    let promptLogBuffer: string[] = []
+    let parserLogBuffer: string[] = []
+    let questionAnswerLogBuffer: string[] = []
     let seedFirstPrompt = false
     let seedFirstPromptTask: string | null = null
     function reset() {
@@ -80,6 +83,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       promptLogFailed = false
       parserLogFailed = false
       questionAnswerLogFailed = false
+      promptLogBuffer = []
+      parserLogBuffer = []
+      questionAnswerLogBuffer = []
       seedFirstPrompt = false
       seedFirstPromptTask = null
     }
@@ -94,6 +100,10 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       promptLogFailed = false
       parserLogFailed = false
       questionAnswerLogFailed = false
+      promptLogBuffer = []
+      parserLogBuffer = []
+      questionAnswerLogBuffer = []
+      await removeVisibleSimulatorLogs(config)
 
       batch(() => {
         setStore("active", true)
@@ -147,6 +157,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         await runNextTurn()
       } catch (err) {
         const errorMessage = err instanceof Error ? err.message : "Unknown error"
+        await flushPostSimulationLogs()
         toast.show({
           variant: "error",
           message: `Simulation failed: ${errorMessage}`,
@@ -163,7 +174,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     async function dispatchTask(task: string) {
       const trimmedTask = task.trim()
       if (!trimmedTask) {
-        complete("stopped", "Simulator generated empty task")
+        await complete("stopped", "Simulator generated empty task")
         return
       }
 
@@ -225,6 +236,10 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     async function appendSimulatorLogRecord(record: string) {
       if (store.config?.logSystemPrompt !== true) return
       if (promptLogFailed) return
+      if (store.config?.postSimulationLogging === true) {
+        promptLogBuffer.push(record)
+        return
+      }
       try {
         await fs.appendFile(SIMULATOR_PROMPT_LOG_PATH, record, "utf8")
       } catch {
@@ -240,6 +255,10 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     async function appendParserLogRecord(record: string) {
       if (store.config?.logMemoryParser !== true) return
       if (parserLogFailed) return
+      if (store.config?.postSimulationLogging === true) {
+        parserLogBuffer.push(record)
+        return
+      }
       try {
         await fs.appendFile(SIMULATOR_MEMORY_PARSER_LOG_PATH, record, "utf8")
       } catch {
@@ -255,6 +274,10 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     async function appendQuestionAnswerLogRecord(record: string) {
       if (store.config?.logQuestionAnswer !== true) return
       if (questionAnswerLogFailed) return
+      if (store.config?.postSimulationLogging === true) {
+        questionAnswerLogBuffer.push(record)
+        return
+      }
       try {
         await fs.appendFile(SIMULATOR_QUESTION_ANSWER_LOG_PATH, record, "utf8")
       } catch {
@@ -267,13 +290,74 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       }
     }
 
+    async function removeVisibleSimulatorLogs(config: Simulate.Config) {
+      if (config.postSimulationLogging !== true) return
+      await Promise.allSettled([
+        fs.rm(SIMULATOR_PROMPT_LOG_PATH, { force: true }),
+        fs.rm(SIMULATOR_MEMORY_PARSER_LOG_PATH, { force: true }),
+        fs.rm(SIMULATOR_QUESTION_ANSWER_LOG_PATH, { force: true }),
+      ])
+    }
+
+    async function flushBufferedLog(
+      enabled: boolean,
+      path: string,
+      buffer: string[],
+      markFailed: () => void,
+      warning: string,
+    ) {
+      if (enabled !== true || buffer.length === 0) return
+      try {
+        await fs.appendFile(path, buffer.join(""), "utf8")
+        buffer.length = 0
+      } catch {
+        markFailed()
+        toast.show({
+          variant: "warning",
+          message: warning,
+          duration: 4000,
+        })
+      }
+    }
+
+    async function flushPostSimulationLogs() {
+      if (store.config?.postSimulationLogging !== true) return
+      await flushBufferedLog(
+        store.config?.logSystemPrompt === true && !promptLogFailed,
+        SIMULATOR_PROMPT_LOG_PATH,
+        promptLogBuffer,
+        () => {
+          promptLogFailed = true
+        },
+        `Failed to write simulator prompt log: ${SIMULATOR_PROMPT_LOG_PATH}`,
+      )
+      await flushBufferedLog(
+        store.config?.logMemoryParser === true && !parserLogFailed,
+        SIMULATOR_MEMORY_PARSER_LOG_PATH,
+        parserLogBuffer,
+        () => {
+          parserLogFailed = true
+        },
+        `Failed to write simulator parser log: ${SIMULATOR_MEMORY_PARSER_LOG_PATH}`,
+      )
+      await flushBufferedLog(
+        store.config?.logQuestionAnswer === true && !questionAnswerLogFailed,
+        SIMULATOR_QUESTION_ANSWER_LOG_PATH,
+        questionAnswerLogBuffer,
+        () => {
+          questionAnswerLogFailed = true
+        },
+        `Failed to write simulator question-answer log: ${SIMULATOR_QUESTION_ANSWER_LOG_PATH}`,
+      )
+    }
+
     async function runNextTurn() {
       if (!store.active || !store.config || !store.sessionID) return
       if (abortController?.signal.aborted) return
 
       const turn = store.currentTurn + 1
       if (turn > store.config.maxTurns) {
-        complete("completed", "Maximum turns reached")
+        await complete("completed", "Maximum turns reached")
         return
       }
 
@@ -338,12 +422,12 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         if (abortController?.signal.aborted) return
 
         if (lastParsed.stopped) {
-          complete("stopped", lastParsed.reason || "Simulator decided to stop")
+          await complete("stopped", lastParsed.reason || "Simulator decided to stop")
           return
         }
 
         if (lastParsed.reason) {
-          complete("stopped", lastParsed.reason)
+          await complete("stopped", lastParsed.reason)
           return
         }
 
@@ -352,13 +436,13 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           && hasObservedAgentReplyInSimulatorContext()
         ) {
           if (lastParsed.agentRequestedClarification !== true) {
-            complete("stopped", "Task failed: agent did not request clarification")
+            await complete("stopped", "Task failed: agent did not request clarification")
             return
           }
         }
 
         if (!lastParsed.task || lastParsed.task.trim() === "") {
-          complete("stopped", "Simulator generated empty task")
+          await complete("stopped", "Simulator generated empty task")
           return
         }
 
@@ -366,6 +450,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       } catch (err) {
         if (abortController?.signal.aborted) return
         const errorMessage = err instanceof Error ? err.message : "Unknown error"
+        await flushPostSimulationLogs()
         toast.show({
           variant: "error",
           message: `Simulation error: ${errorMessage}`,
@@ -532,10 +617,11 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       })
 
       pendingAgentMessageID = null
-      runNextTurn()
+      void runNextTurn()
     }
 
-    function complete(status: "completed" | "stopped", reason: string) {
+    async function complete(status: "completed" | "stopped", reason: string) {
+      await flushPostSimulationLogs()
       toast.show({
         variant: "info",
         message: `Simulation ${status}: ${reason}`,
@@ -556,9 +642,10 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       pendingAssistantContent = null
     }
 
-    function cancel() {
+    async function cancel() {
       if (!store.active) return
       abortController?.abort()
+      await flushPostSimulationLogs()
       batch(() => {
         setStore("status", "cancelled")
         setStore("simulatorCurrentTokens", null)
