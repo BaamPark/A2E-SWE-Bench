@@ -4,11 +4,13 @@
     "max_turns": 20,
     "temperature": 0.8,
     "seed": 42,
-    "external_context": "/docs/E2EDev_sampled/E2ESD_Bench_03/requirement.md",
+    "external_context": "/docs/E2EDev_sampled/E2ESD_Bench_36/requirement.md",
     "log_system_prompt": true,
     "log_memory_parser": true,
     "log_question_answer": true,
     "post_simulation_logging": true,
+    "auto_start_simulation": false,
+    "exit_after_simulation": false,
     "format_retry_count": 1,
     "terminate_condition": {
         "require_agent_requests_clarification": true

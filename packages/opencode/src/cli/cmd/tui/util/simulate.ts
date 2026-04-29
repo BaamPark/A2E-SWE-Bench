@@ -22,6 +22,8 @@ export namespace Simulate {
     logMemoryParser?: boolean
     logQuestionAnswer?: boolean
     postSimulationLogging?: boolean
+    autoStartSimulation?: boolean
+    exitAfterSimulation?: boolean
     requirementsPath?: string
     // Backward compatibility alias for old config key.
     trackerPath?: string

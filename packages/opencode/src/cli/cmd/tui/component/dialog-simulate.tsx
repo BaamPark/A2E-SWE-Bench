@@ -126,6 +126,8 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const logMemoryParserRaw = data.log_memory_parser ?? data.logMemoryParser ?? data.loger
       const logQuestionAnswerRaw = data.log_question_answer ?? data.logQuestionAnswer
       const postSimulationLoggingRaw = data.post_simulation_logging ?? data.postSimulationLogging
+      const autoStartSimulationRaw = data.auto_start_simulation ?? data.autoStartSimulation
+      const exitAfterSimulationRaw = data.exit_after_simulation ?? data.exitAfterSimulation
       const firstMessageRaw = data.first_message ?? data.firstMessage
       const terminateConditionRaw = data.terminate_condition ?? data.terminateCondition
       const requireAgentRequestsClarificationRaw =
@@ -161,6 +163,8 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         logMemoryParser: logMemoryParserRaw === true,
         logQuestionAnswer: logQuestionAnswerRaw === true,
         postSimulationLogging: postSimulationLoggingRaw === true,
+        autoStartSimulation: autoStartSimulationRaw === true,
+        exitAfterSimulation: exitAfterSimulationRaw === true,
         firstMessage: typeof firstMessageRaw === "string" ? firstMessageRaw : undefined,
         terminateCondition: {
           requireAgentRequestsClarification: requireAgentRequestsClarificationRaw === true,

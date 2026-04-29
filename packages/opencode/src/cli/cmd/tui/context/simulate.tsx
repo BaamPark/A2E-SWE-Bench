@@ -14,6 +14,7 @@ import fs from "fs/promises"
 import path from "path"
 import matter from "gray-matter"
 import { formatTranscript } from "../util/transcript"
+import { useExit } from "./exit"
 
 export interface SimulationState {
   active: boolean
@@ -37,6 +38,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     const sync = useSync()
     const local = useLocal()
     const toast = useToast()
+    const exit = useExit()
 
     const [store, setStore] = createStore<SimulationState>({
       active: false,
@@ -168,6 +170,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           setStore("error", errorMessage)
           setStore("active", false)
         })
+        if (store.config?.exitAfterSimulation === true) {
+          await exit()
+        }
       }
     }
 
@@ -461,6 +466,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           setStore("error", errorMessage)
           setStore("active", false)
         })
+        if (store.config?.exitAfterSimulation === true) {
+          await exit()
+        }
       }
     }
 
@@ -628,7 +636,11 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         duration: 5000,
       })
       if (store.sessionID) {
-        void exportSimulationTranscript(store.sessionID)
+        if (store.config?.exitAfterSimulation === true) {
+          await exportSimulationTranscript(store.sessionID)
+        } else {
+          void exportSimulationTranscript(store.sessionID)
+        }
       }
       batch(() => {
         setStore("status", status)
@@ -640,6 +652,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       simulatorContext = []
       pendingAgentMessageID = null
       pendingAssistantContent = null
+      if (store.config?.exitAfterSimulation === true) {
+        await exit()
+      }
     }
 
     async function cancel() {
@@ -655,6 +670,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       simulatorContext = []
       pendingAgentMessageID = null
       pendingAssistantContent = null
+      if (store.config?.exitAfterSimulation === true) {
+        await exit()
+      }
     }
 
     async function exportSimulationTranscript(sessionID: string) {

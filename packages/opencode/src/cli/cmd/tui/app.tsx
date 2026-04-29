@@ -200,6 +200,18 @@ function App() {
   const exit = useExit()
   const promptRef = usePromptRef()
   const simulate = useSimulate()
+  const [autoSimulationTriggered, setAutoSimulationTriggered] = createSignal(false)
+
+  function shouldAutoStartSimulation() {
+    const raw = process.env["SIMULATION_CONFIG_JSON"] ?? process.env["OPENCODE_SIMULATION_CONFIG_JSON"]
+    if (!raw) return false
+    try {
+      const parsed = JSON.parse(raw)
+      return (parsed.auto_start_simulation ?? parsed.autoStartSimulation) === true
+    } catch {
+      return false
+    }
+  }
 
   // Wire up console copy-to-clipboard via opentui's onCopySelection callback
   renderer.console.onCopySelection = async (text: string) => {
@@ -602,6 +614,15 @@ function App() {
       },
     },
   ])
+
+  createEffect(() => {
+    if (autoSimulationTriggered()) return
+    if (!sync.ready) return
+    if (simulate.state.active) return
+    if (!shouldAutoStartSimulation()) return
+    setAutoSimulationTriggered(true)
+    untrack(() => command.trigger("session.simulate"))
+  })
 
   createEffect(() => {
     const currentModel = local.model.current()
