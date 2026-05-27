@@ -24,6 +24,9 @@ export namespace Simulate {
     postSimulationLogging?: boolean
     autoStartSimulation?: boolean
     exitAfterSimulation?: boolean
+    runServerHostBeforeTest?: boolean
+    serverHostAgent?: string
+    serverHostModel?: { providerID: string; modelID: string }
     runTestAgentAfterSimulation?: boolean
     testAgent?: string
     testAgentModel?: { providerID: string; modelID: string }
@@ -32,7 +35,7 @@ export namespace Simulate {
     trackerPath?: string
     firstMessage?: string
     terminateCondition?: {
-      requireTaskDoneSignal?: boolean
+      requireDevelopmentCompleteSignal?: boolean
     }
     formatRetryCount?: number
   }
@@ -56,6 +59,11 @@ export namespace Simulate {
     validationError?: string
     passRate?: string
     statuses: Array<{ id: number; status: "pass" | "fail" | "missing" }>
+  }
+
+  export interface ServerHostResult {
+    validationError?: string
+    url?: string
   }
 
   const SIMULATOR_SYSTEM_PROMPT = `You are a USER collaborating with an AI software engineering assistant to clarify functional requirements.
@@ -186,8 +194,31 @@ Answer constraints:
     }
   }
 
-  export function parseTaskDoneSignal(text: string): boolean | null {
-    const match = text.trim().match(/(?:^|\n)TASK_DONE\s*:\s*(true|false)\s*$/i)
+  export function parseServerHostResult(text: string): ServerHostResult {
+    let parsedRaw: any
+    try {
+      parsedRaw = JSON.parse(extractFirstJsonObject(text))
+    } catch {
+      return { validationError: "Server-host output is not valid JSON" }
+    }
+
+    if (parsedRaw?.url === null) {
+      return { validationError: "Server-host returned null url" }
+    }
+
+    const url = typeof parsedRaw?.url === "string" ? parsedRaw.url.trim() : ""
+    if (!url) {
+      return { validationError: "Missing url" }
+    }
+    if (!/^https?:\/\/(?:localhost|127\.0\.0\.1):\d+(?:\/.*)?$/i.test(url)) {
+      return { validationError: "url must be an http localhost URL", url }
+    }
+
+    return { url }
+  }
+
+  export function parseDevelopmentCompleteSignal(text: string): boolean | null {
+    const match = text.trim().match(/(?:^|\n)DEVELOPMENT_COMPLETE\s*:\s*(true|false)\s*$/i)
     if (!match) return null
     return match[1].toLowerCase() === "true"
   }

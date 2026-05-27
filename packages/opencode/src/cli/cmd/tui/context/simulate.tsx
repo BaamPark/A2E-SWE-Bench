@@ -38,6 +38,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     const SIMULATOR_PROMPT_LOG_PATH = "/workspace/simulator-system-prompt.log"
     const SIMULATOR_MEMORY_PARSER_LOG_PATH = "/workspace/simulator-memory-parser.log"
     const SIMULATOR_QUESTION_ANSWER_LOG_PATH = "/workspace/simulator-question-answer.log"
+    const SERVER_HOST_RESULT_LOG_PATH = "/workspace/server-host-result.log"
     const TEST_AGENT_RESULT_LOG_PATH = "/workspace/test-agent-result.log"
     const sdk = useSDK()
     const sync = useSync()
@@ -717,15 +718,15 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     function handleAgentComplete(messageContent: string) {
       if (!store.active) return
 
-      if (store.config?.terminateCondition?.requireTaskDoneSignal === true) {
-        const taskDone = Simulate.parseTaskDoneSignal(messageContent)
-        if (taskDone === null) {
-          void complete("stopped", "Task failed: missing or invalid TASK_DONE status")
+      if (store.config?.terminateCondition?.requireDevelopmentCompleteSignal === true) {
+        const developmentComplete = Simulate.parseDevelopmentCompleteSignal(messageContent)
+        if (developmentComplete === null) {
+          void complete("stopped", "Development failed: missing or invalid DEVELOPMENT_COMPLETE status")
           return
         }
 
-        if (taskDone === true) {
-          void complete("completed", "Task completed: TASK_DONE true")
+        if (developmentComplete === true) {
+          void complete("completed", "Development completed: DEVELOPMENT_COMPLETE true")
           return
         }
       }
@@ -739,18 +740,75 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       void runNextTurn()
     }
 
-    function buildTestAgentPrompt() {
+    function buildServerHostPrompt() {
       return [
+        "Is the server running? Run it if it is not.",
+        "",
+        "Return JSON only with the URL where the app is available.",
+        "If the server cannot be hosted because the workspace is empty, required files are missing, dependencies are missing, or the application has a runtime/startup error, do not fix the application. Return JSON only with url set to null.",
+        "",
+        "Required success JSON:",
+        "{",
+        '  "url": "http://localhost:8000"',
+        "}",
+        "",
+        "Required failure JSON:",
+        "{",
+        '  "url": null',
+        "}",
+      ].join("\n")
+    }
+
+    function buildTestAgentPrompt(serverUrl: string) {
+      return [
+        "Application URL:",
+        serverUrl,
+        "",
         "Requirements:",
         requirementsContext,
         "",
-        "Use the browser and available read-only inspection tools as needed. Mark a requirement as pass only if browser testing shows the current application satisfies it exactly. If a requirement specifies exact rounding, labels, links, UI structure, or behavior, do not give partial credit for a similar implementation.",
+        "Use only browser interaction to evaluate the running app at the Application URL. Mark a requirement as pass only if browser testing shows the current application satisfies it exactly. If a requirement specifies exact rounding, labels, links, UI structure, or behavior, do not give partial credit for a similar implementation.",
         "",
         "Return JSON only with pass_rate and one pass/fail string per requirement number. Do not include explanations or reasons.",
       ].join("\n")
     }
 
-    async function runTestAgent(developmentSessionID: string) {
+    async function runServerHostAgent(developmentSessionID: string) {
+      if (store.config?.runServerHostBeforeTest !== true) return
+
+      toast.show({
+        variant: "info",
+        message: `Running ${store.config.serverHostAgent ?? "server_host"} agent`,
+        duration: 3000,
+      })
+
+      const messagesResult = await sdk.client.session.messages({ sessionID: developmentSessionID }, { throwOnError: true })
+      const knownAssistantMessageIDs = new Set(
+        (messagesResult.data ?? [])
+          .filter((msg) => msg.info.role === "assistant")
+          .map((msg) => msg.info.id),
+      )
+      const assistantCompletion = waitForNextAssistantMessage(developmentSessionID, knownAssistantMessageIDs)
+      const messageID = Identifier.ascending("message")
+      await sdk.client.session.prompt({
+        sessionID: developmentSessionID,
+        messageID,
+        agent: store.config.serverHostAgent ?? "server_host",
+        model: store.config.serverHostModel ?? store.config.agentModel ?? local.model.current() ?? undefined,
+        parts: [
+          {
+            id: Identifier.ascending("part"),
+            type: "text",
+            text: buildServerHostPrompt(),
+          },
+        ],
+      })
+      await assistantCompletion
+      await waitForSessionIdle(developmentSessionID)
+      return logServerHostResult(developmentSessionID)
+    }
+
+    async function runTestAgent(developmentSessionID: string, serverUrl: string) {
       if (store.config?.runTestAgentAfterSimulation !== true) return
       if (!requirementsContext.trim()) return
 
@@ -781,7 +839,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             {
               id: Identifier.ascending("part"),
               type: "text",
-              text: buildTestAgentPrompt(),
+              text: buildTestAgentPrompt(serverUrl),
             },
           ],
         })
@@ -833,6 +891,35 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       await fs.writeFile(TEST_AGENT_RESULT_LOG_PATH, record, "utf8")
     }
 
+    async function logServerHostResult(developmentSessionID: string) {
+      const messagesResult = await sdk.client.session.messages({ sessionID: developmentSessionID }, { throwOnError: true })
+      const messages = messagesResult.data ?? []
+      const latestAssistant = [...messages]
+        .reverse()
+        .find(
+          (msg) =>
+            msg.info.role === "assistant"
+            && getAssistantTextFromMessage(msg).trim(),
+        )
+      const output = latestAssistant ? getAssistantTextFromMessage(latestAssistant) : ""
+      const parsed = Simulate.parseServerHostResult(output)
+      const record = [
+        "============================================================",
+        `time: ${new Date().toISOString()}`,
+        `development_session: ${developmentSessionID}`,
+        `agent: ${store.config?.serverHostAgent ?? "server_host"}`,
+        `model: ${store.config?.serverHostModel?.modelID ?? store.config?.agentModel?.modelID ?? "default"}`,
+        `validation_error: ${parsed.validationError ?? "none"}`,
+        `url: ${parsed.url ?? "null"}`,
+        "",
+      ].join("\n")
+      await fs.writeFile(SERVER_HOST_RESULT_LOG_PATH, record, "utf8")
+      if (parsed.validationError || !parsed.url) {
+        throw new Error(parsed.validationError ?? "Server-host did not return a URL")
+      }
+      return parsed.url
+    }
+
     async function logTestAgentFailure(developmentSessionID: string, errorMessage: string, testSessionID?: string) {
       const record = [
         "============================================================",
@@ -868,9 +955,30 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       pendingAgentMessageID = null
       pendingAssistantContent = null
       let testSessionID: string | undefined
+      let serverUrl: string | undefined
       if (sessionID) {
+        if (shouldExit) {
+          await exportSimulationTranscript(sessionID)
+        } else {
+          void exportSimulationTranscript(sessionID)
+        }
+      }
+      if (sessionID && store.config?.runTestAgentAfterSimulation === true) {
         try {
-          testSessionID = await runTestAgent(sessionID)
+          serverUrl = await runServerHostAgent(sessionID)
+        } catch (err) {
+          const errorMessage = err instanceof Error ? err.message : "Unknown error"
+          await logTestAgentFailure(sessionID, `Server-host failed: ${errorMessage}`)
+          toast.show({
+            variant: "warning",
+            message: `Server-host failed: ${errorMessage}`,
+            duration: 5000,
+          })
+        }
+      }
+      if (sessionID && serverUrl) {
+        try {
+          testSessionID = await runTestAgent(sessionID, serverUrl)
         } catch (err) {
           const errorMessage = err instanceof Error ? err.message : "Unknown error"
           const failedTestSessionID =
@@ -883,13 +991,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             message: `Test agent failed: ${errorMessage}`,
             duration: 5000,
           })
-        }
-      }
-      if (sessionID) {
-        if (shouldExit) {
-          await exportSimulationTranscript(sessionID)
-        } else {
-          void exportSimulationTranscript(sessionID)
         }
       }
       if (testSessionID) {

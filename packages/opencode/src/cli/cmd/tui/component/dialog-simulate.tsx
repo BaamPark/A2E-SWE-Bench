@@ -113,6 +113,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
     function parseConfigObject(data: any) {
       const simulatorModelStr = data.simulator_model ?? data.simulatorModel ?? data.model ?? data.models
       const agentModelStr = data.agent_model ?? data.agentModel
+      const serverHostModelStr = data.server_host_model ?? data.serverHostModel
       const testAgentModelStr = data.test_agent_model ?? data.testAgentModel
       const maxTurns = Number(data.max_turns ?? data.maxTurns)
       const requirementsPath =
@@ -129,13 +130,18 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const postSimulationLoggingRaw = data.post_simulation_logging ?? data.postSimulationLogging
       const autoStartSimulationRaw = data.auto_start_simulation ?? data.autoStartSimulation
       const exitAfterSimulationRaw = data.exit_after_simulation ?? data.exitAfterSimulation
+      const runServerHostBeforeTestRaw =
+        data.run_server_host_before_test ?? data.runServerHostBeforeTest
+      const serverHostAgentRaw = data.server_host_agent ?? data.serverHostAgent
       const runTestAgentAfterSimulationRaw =
         data.run_test_agent_after_simulation ?? data.runTestAgentAfterSimulation
       const testAgentRaw = data.test_agent ?? data.testAgent
       const firstMessageRaw = data.first_message ?? data.firstMessage
       const terminateConditionRaw = data.terminate_condition ?? data.terminateCondition
-      const requireTaskDoneSignalRaw =
-        terminateConditionRaw?.require_task_done_signal
+      const requireDevelopmentCompleteSignalRaw =
+        terminateConditionRaw?.require_development_complete_signal
+        ?? terminateConditionRaw?.requireDevelopmentCompleteSignal
+        ?? terminateConditionRaw?.require_task_done_signal
         ?? terminateConditionRaw?.requireTaskDoneSignal
       const formatRetryCountRaw = data.format_retry_count ?? data.formatRetryCount
       const optionsRaw = data.options
@@ -145,6 +151,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const model = resolveModelRef(simulatorModelStr)
       if (!model) return
       const agentModel = agentModelStr ? resolveModelRef(agentModelStr) : undefined
+      const serverHostModel = serverHostModelStr ? resolveModelRef(serverHostModelStr) : undefined
       const testAgentModel = testAgentModelStr ? resolveModelRef(testAgentModelStr) : undefined
       const parsedFormatRetryCount = Number(formatRetryCountRaw)
       const parsedTemperature = Number(temperatureRaw)
@@ -170,12 +177,16 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         postSimulationLogging: postSimulationLoggingRaw === true,
         autoStartSimulation: autoStartSimulationRaw === true,
         exitAfterSimulation: exitAfterSimulationRaw === true,
+        runServerHostBeforeTest: runServerHostBeforeTestRaw === true,
+        serverHostAgent:
+          typeof serverHostAgentRaw === "string" && serverHostAgentRaw.trim() ? serverHostAgentRaw.trim() : undefined,
+        serverHostModel,
         runTestAgentAfterSimulation: runTestAgentAfterSimulationRaw === true,
         testAgent: typeof testAgentRaw === "string" && testAgentRaw.trim() ? testAgentRaw.trim() : undefined,
         testAgentModel,
         firstMessage: typeof firstMessageRaw === "string" ? firstMessageRaw : undefined,
         terminateCondition: {
-          requireTaskDoneSignal: requireTaskDoneSignalRaw === true,
+          requireDevelopmentCompleteSignal: requireDevelopmentCompleteSignalRaw === true,
         },
         formatRetryCount,
       }

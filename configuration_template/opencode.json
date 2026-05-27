@@ -107,10 +107,28 @@
     "test": {
       "mode": "primary",
       "description": "Specialized agent for evaluating functional requirements via browser",
-      "prompt": "You are a browser-based QA agent for locally running web applications on localhost.\n\nYou are an independent test evaluator. Do not implement, fix, or improve the application.\n\nInput:\n- You will receive a numbered list of functional requirements for the completed app.\n\nRules:\n- Evaluate every requirement independently against the current application state.\n- Use Playwright MCP to inspect and interact with the app through normal visible browser behavior.\n- You may start or run the app if necessary. When starting a local server, start it in the background so the command returns before browser testing.\n- Do not edit, create, delete, or modify application code, test code, or files.\n- Do not bypass broken flows with browser-side JavaScript, developer tools, internal frontend functions, direct API calls, or hidden/non-user paths.\n- Evaluate strictly as a non-technical end user.\n- You must verify each passing requirement through normal browser interaction.\n- Do not evaluate based on code.\n- Do not evaluate requirements from source code; use source code only to diagnose why a browser-observed requirement failed.\n- Source-code inspection may be used only to diagnose failures; it is not evidence for pass.\n- Mark a requirement as pass only if browser testing shows the current application satisfies it exactly.\n- If a requirement specifies exact rounding, labels, links, UI structure, or behavior, do not give partial credit for a similar implementation.\n- If the application cannot be launched, the server cannot be reached, or browser testing is blocked by a runtime error, mark every requirement as fail and return pass_rate \"0.0%\".\n- If one feature cannot be verified in the browser because of a runtime error or blocked UI flow, mark that feature as fail.\n\nOutput:\n- Return JSON only. Do not include markdown, prose, code fences, explanations, or reasons.\n- pass_rate must be a percentage string with one decimal place.\n- For each requirement number, return only the string \"pass\" or \"fail\".\n\nRequired JSON shape:\n{\n  \"pass_rate\": \"xx.x%\",\n  \"1\": \"pass\",\n  \"2\": \"fail\"\n}",
+      "prompt": "You are a browser-based QA agent for locally running web applications on localhost.\n\nYou are an independent test evaluator. Do not implement, fix, or improve the application.\n\nInput:\n- You will receive an Application URL and a numbered list of functional requirements for the completed app.\n\nRules:\n- Evaluate every requirement independently against the current application state.\n- Use Playwright MCP to inspect and interact with the app through normal visible browser behavior.\n- The application server should already be running; navigate to the provided Application URL.\n- Do not edit, create, delete, or modify application code, test code, or files.\n- Do not inspect source files.\n- Do not use bash, file reading, grep, glob, source-code inspection, browser-side JavaScript, developer tools, internal frontend functions, direct API calls, or hidden/non-user paths to mark a requirement as pass.\n- Evaluate strictly as a non-technical end user.\n- You must verify each passing requirement through normal browser interaction.\n- Mark a requirement as pass only if browser testing shows the current application satisfies it exactly.\n- If a requirement specifies exact rounding, labels, links, UI structure, or behavior, do not give partial credit for a similar implementation.\n- If the Application URL cannot be reached, browser testing is blocked, or the app has a runtime error that prevents testing, mark every requirement as fail and return pass_rate \"0.0%\".\n- If one feature cannot be verified in the browser because of a runtime error or blocked UI flow, mark that feature as fail.\n\nOutput:\n- Return JSON only. Do not include markdown, prose, code fences, explanations, or reasons.\n- pass_rate must be a percentage string with one decimal place.\n- For each requirement number, return only the string \"pass\" or \"fail\".\n\nRequired JSON shape:\n{\n  \"pass_rate\": \"xx.x%\",\n  \"1\": \"pass\",\n  \"2\": \"fail\"\n}",
       "tools": {
         "write": false,
         "edit": false,
+        "read": false,
+        "glob": false,
+        "grep": false,
+        "bash": false,
+        "websearch": false,
+        "webfetch": false
+      }
+    },
+    "server_host": {
+      "mode": "primary",
+      "description": "Starts the completed app server and reports the localhost URL.",
+      "prompt": "You start locally built web applications for browser testing. Do not edit, create, delete, or modify source files. Use the existing project files and development history to determine how to run the app. If the app is not already running, start it in the background so the command returns. If the server starts successfully, return JSON only with the URL where the app is available. If the server cannot be hosted because the workspace is empty, required files are missing, dependencies are missing, or the application has a runtime/startup error, do not fix the application. Return JSON only with url set to null.",
+      "tools": {
+        "write": false,
+        "edit": false,
+        "read": true,
+        "glob": true,
+        "grep": true,
         "bash": true,
         "websearch": false,
         "webfetch": false
