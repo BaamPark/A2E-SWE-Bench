@@ -46,7 +46,6 @@ export namespace Simulate {
     stopped: boolean
     reason?: string
     task?: string
-    hasQuestion?: boolean
     selectedRequirementID?: number | null
   }
 
@@ -82,30 +81,25 @@ Context handling rules:
 Requirement selection rules:
 - Use the provided requirements list only as reference context.
 - Do not modify, rewrite, or track requirement completion state.
-- If the assistant asks any user-facing question, set HAS_QUESTION to true.
-- If the assistant does not ask any user-facing question, set HAS_QUESTION to false and SELECTED_REQUIREMENT_ID to null.
+- The assistant should have asked a user-facing question before you are called.
 - If the assistant asks a follow-up clarification question that maps to the requirements list, select one most-related requirement for this turn and report its number in SELECTED_REQUIREMENT_ID.
 - Then answer based only on that selected requirement; do not combine multiple requirements in one turn.
 - If you select a requirement, the user message must explicitly restate that requirement in plain language (not just "yes", "that feature", "it", or "this").
 - If you select a requirement, do not answer unrelated options from the assistant's question; address only the selected requirement.
-- If the assistant asks a technical question or a question unrelated to the requirements list, set HAS_QUESTION to true, use SELECTED_REQUIREMENT_ID: null, and give a neutral non-technical answer.
+- If the assistant asks a technical question or a question unrelated to the requirements list, use SELECTED_REQUIREMENT_ID: null, and give a neutral non-technical answer.
 
 Interaction rules:
 - Give one concise answer per turn, focused on the assistant's latest follow-up question.
-- If the assistant did not ask any user-facing question, reply exactly: Is the application complete now?
 - Do not introduce new scope.
 - Keep responses non-technical and requirement-focused.
 
 Output format:
 - You MUST output in exactly this structure:
-HAS_QUESTION: <true|false>
 SELECTED_REQUIREMENT_ID: <number | null>
 <single user message to send to assistant>
-- The response MUST start with the HAS_QUESTION line. Do not include any text before it.
-- After HAS_QUESTION, output exactly one SELECTED_REQUIREMENT_ID line.
+- The response MUST start with the SELECTED_REQUIREMENT_ID line. Do not include any text before it.
 - SELECTED_REQUIREMENT_ID must be null or one valid requirement number from the requirements list.
-- If HAS_QUESTION is false, SELECTED_REQUIREMENT_ID must be null.
-- After those two metadata lines, output exactly one plain-text user message and nothing else.
+- After the SELECTED_REQUIREMENT_ID line, output exactly one plain-text user message and nothing else.
 - The user message must be plain text after the SELECTED_REQUIREMENT_ID line.
 - The user message must sound like a non-technical user and MUST NOT mention markdown, requirements list internals, checkboxes, or internal formatting.
 `
@@ -225,20 +219,8 @@ Answer constraints:
 
   export function parseSimulatorResponse(text: string, tracker?: string): ParsedResponse {
     const normalized = text.trim()
-    const hasQuestionMatch = normalized.match(
-      /^HAS_QUESTION\s*:\s*(true|false)\s*(?:\r?\n|$)([\s\S]*)$/i,
-    )
-    if (!hasQuestionMatch) {
-      return {
-        stopped: false,
-        reason: "Missing or invalid HAS_QUESTION line",
-      }
-    }
-
-    const hasQuestion = hasQuestionMatch[1].toLowerCase() === "true"
-    const afterHasQuestionLine = hasQuestionMatch[2].trim()
-    const selectedRequirementMatch = afterHasQuestionLine.match(
-      /^SELECTED_REQUIREMENT_ID\s*:\s*(null|\d+)\s*(?:\r?\n|$)([\s\S]*)$/i,
+    const selectedRequirementMatch = normalized.match(
+      /^SELECTED_REQUIREMENT_ID\s*:\s*(null|none|false|\d+)\s*(?:\r?\n|$)([\s\S]*)$/i,
     )
     if (!selectedRequirementMatch) {
       return {
@@ -248,14 +230,9 @@ Answer constraints:
     }
 
     const selectedRequirementRaw = selectedRequirementMatch[1].trim()
-    const selectedRequirementID = /^null$/i.test(selectedRequirementRaw) ? null : Number(selectedRequirementRaw)
-
-    if (!hasQuestion && selectedRequirementID !== null) {
-      return {
-        stopped: false,
-        reason: "SELECTED_REQUIREMENT_ID must be null when HAS_QUESTION is false",
-      }
-    }
+    const selectedRequirementID = /^(null|none|false)$/i.test(selectedRequirementRaw)
+      ? null
+      : Number(selectedRequirementRaw)
 
     if (tracker && selectedRequirementID !== null) {
       const requirementIDs = extractRequirementIDs(tracker)
@@ -282,13 +259,11 @@ Answer constraints:
       }
     }
 
-    return { stopped: false, task, hasQuestion, selectedRequirementID }
+    return { stopped: false, task, selectedRequirementID }
   }
 
   export function isRetryableFormatError(reason?: string) {
-    return reason === "Missing or invalid HAS_QUESTION line"
-      || reason === "Missing or invalid SELECTED_REQUIREMENT_ID line"
-      || reason === "SELECTED_REQUIREMENT_ID must be null when HAS_QUESTION is false"
+    return reason === "Missing or invalid SELECTED_REQUIREMENT_ID line"
       || reason === "SELECTED_REQUIREMENT_ID must match one valid requirement number from requirements list"
       || reason === "Missing task text after SELECTED_REQUIREMENT_ID line"
       || reason === "Task text includes unexpected markdown block"

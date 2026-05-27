@@ -437,9 +437,8 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             `development_phase: ${developmentPhase}`,
             `attempt: ${attempt}/${maxFormatRetry + 1}`,
             `parsed_reason: ${parsed.reason ?? ""}`,
-            `has_question: ${parsed.hasQuestion === undefined ? "" : parsed.hasQuestion ? "true" : "false"}`,
             `selected_requirement_id: ${parsed.selectedRequirementID ?? "null"}`,
-            `parsed_has_task: ${parsed.task ? "true" : "false"}`,
+            `has_user_message: ${parsed.task ? "true" : "false"}`,
             "",
             "simulator_output:",
             text,
@@ -479,12 +478,9 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           return
         }
 
-        const task =
-          lastParsed.hasQuestion === false
-            ? "Is the application complete now?"
-            : lastParsed.selectedRequirementID === null
-              ? "I don't have a preference."
-              : lastParsed.task
+        const task = lastParsed.selectedRequirementID === null
+          ? "I don't have a preference."
+          : lastParsed.task
 
         await dispatchTask(task)
       } catch (err) {
@@ -729,6 +725,11 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           void complete("completed", "Development completed: DEVELOPMENT_COMPLETE true")
           return
         }
+
+        if (!assistantAskedQuestion(messageContent)) {
+          void complete("stopped", "Development failed: DEVELOPMENT_COMPLETE false but assistant asked no user-facing question")
+          return
+        }
       }
 
       simulatorContext.push({
@@ -738,6 +739,17 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
 
       pendingAgentMessageID = null
       void runNextTurn()
+    }
+
+    function assistantAskedQuestion(messageContent: string) {
+      const normalized = messageContent
+        .replace(/(?:^|\n)\s*DEVELOPMENT_COMPLETE\s*:\s*(?:true|false)\s*$/i, "")
+        .replace(/```[\s\S]*?```/g, "")
+        .trim()
+      if (!normalized) return false
+      if (normalized.includes("?")) return true
+      return /\b(?:can|could|would|should|do|does|did|is|are|will|shall)\s+(?:you|we|i|the|this|it)\b/i.test(normalized)
+        || /\b(?:please\s+confirm|confirm whether|tell me whether|let me know)\b/i.test(normalized)
     }
 
     function buildServerHostPrompt() {
