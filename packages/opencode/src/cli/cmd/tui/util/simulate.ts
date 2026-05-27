@@ -24,6 +24,9 @@ export namespace Simulate {
     postSimulationLogging?: boolean
     autoStartSimulation?: boolean
     exitAfterSimulation?: boolean
+    runTestAgentAfterSimulation?: boolean
+    testAgent?: string
+    testAgentModel?: { providerID: string; modelID: string }
     requirementsPath?: string
     // Backward compatibility alias for old config key.
     trackerPath?: string
@@ -47,6 +50,12 @@ export namespace Simulate {
   export interface QuestionToolDecision {
     answer: string[]
     selectedRequirementID: number | null
+  }
+
+  export interface TestAgentResult {
+    validationError?: string
+    passRate?: string
+    statuses: Array<{ id: number; status: "pass" | "fail" | "missing" }>
   }
 
   const SIMULATOR_SYSTEM_PROMPT = `You are a USER collaborating with an AI software engineering assistant to clarify functional requirements.
@@ -135,6 +144,46 @@ Answer constraints:
         return match ? Number(match[1]) : null
       })
       .filter((id): id is number => id !== null && Number.isInteger(id) && id > 0)
+  }
+
+  export function parseTestAgentResult(text: string, tracker: string): TestAgentResult {
+    const requirementIDs = extractRequirementIDs(tracker)
+    const statuses: TestAgentResult["statuses"] = requirementIDs.map((id) => ({
+      id,
+      status: "missing",
+    }))
+
+    let parsedRaw: any
+    try {
+      parsedRaw = JSON.parse(extractFirstJsonObject(text))
+    } catch {
+      return {
+        validationError: "Test agent output is not valid JSON",
+        statuses,
+      }
+    }
+
+    const passRate = typeof parsedRaw?.pass_rate === "string" ? parsedRaw.pass_rate.trim() : undefined
+    let validationError: string | undefined
+    if (!passRate) {
+      validationError = "Missing pass_rate"
+    }
+
+    for (const item of statuses) {
+      const rawEntry = parsedRaw?.[String(item.id)]
+      const rawStatus = typeof rawEntry === "string" ? rawEntry : rawEntry?.status
+      if (rawStatus === "pass" || rawStatus === "fail") {
+        item.status = rawStatus
+        continue
+      }
+      validationError ??= `Missing or invalid status for requirement ${item.id}`
+    }
+
+    return {
+      validationError,
+      passRate,
+      statuses,
+    }
   }
 
   export function parseTaskDoneSignal(text: string): boolean | null {

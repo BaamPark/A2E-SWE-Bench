@@ -11,6 +11,9 @@
     "post_simulation_logging": true,
     "auto_start_simulation": false,
     "exit_after_simulation": false,
+    "run_test_agent_after_simulation": true,
+    "test_agent": "test",
+    "test_agent_model": "openrouter/deepseek/deepseek-v3.2",
     "format_retry_count": 1,
     "terminate_condition": {
         "require_task_done_signal": true

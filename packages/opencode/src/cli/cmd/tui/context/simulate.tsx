@@ -15,6 +15,7 @@ import path from "path"
 import matter from "gray-matter"
 import { formatTranscript } from "../util/transcript"
 import { useExit } from "./exit"
+import { useRoute } from "./route"
 
 type DevelopmentPhase = "pre-development" | "post-development"
 
@@ -37,11 +38,13 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
     const SIMULATOR_PROMPT_LOG_PATH = "/workspace/simulator-system-prompt.log"
     const SIMULATOR_MEMORY_PARSER_LOG_PATH = "/workspace/simulator-memory-parser.log"
     const SIMULATOR_QUESTION_ANSWER_LOG_PATH = "/workspace/simulator-question-answer.log"
+    const TEST_AGENT_RESULT_LOG_PATH = "/workspace/test-agent-result.log"
     const sdk = useSDK()
     const sync = useSync()
     const local = useLocal()
     const toast = useToast()
     const exit = useExit()
+    const route = useRoute()
 
     const [store, setStore] = createStore<SimulationState>({
       active: false,
@@ -629,11 +632,76 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       })
     }
 
-    function isSessionIdle() {
-      const sessionID = store.sessionID
+    function isSessionIdle(sessionID = store.sessionID) {
       if (!sessionID) return true
       const status = sync.data.session_status[sessionID]
       return !status || status.type === "idle"
+    }
+
+    function waitForSessionIdle(sessionID: string) {
+      return new Promise<void>((resolve) => {
+        let done = false
+        let sawNonIdle = !isSessionIdle(sessionID)
+        const finish = () => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          unsubscribe()
+          resolve()
+        }
+        const timer = setTimeout(() => {
+          if (isSessionIdle(sessionID)) finish()
+        }, 500)
+        const unsubscribe = sdk.event.listen((e) => {
+          const event = e.details
+          if (event.type !== "session.status") return
+          if (event.properties.sessionID !== sessionID) return
+          if (event.properties.status.type !== "idle") {
+            sawNonIdle = true
+            return
+          }
+          if (!sawNonIdle) return
+          finish()
+        })
+      })
+    }
+
+    function waitForNextAssistantMessage(sessionID: string, knownAssistantMessageIDs: Set<string>) {
+      return new Promise<void>((resolve, reject) => {
+        let done = false
+        const sessionErrorMessage = (error: any) => {
+          if (!error) return "Test agent session error"
+          if ("data" in error && error.data && "message" in error.data) {
+            return String(error.data.message)
+          }
+          return String(error.name ?? error.message ?? "Test agent session error")
+        }
+        const finish = (err?: Error) => {
+          if (done) return
+          done = true
+          clearTimeout(timer)
+          unsubscribe()
+          if (err) reject(err)
+          else resolve()
+        }
+        const timer = setTimeout(() => {
+          finish(new Error("Timed out waiting for test agent response"))
+        }, 10 * 60 * 1000)
+        const unsubscribe = sdk.event.listen((e) => {
+          const event = e.details
+          if (event.type === "session.error" && event.properties.sessionID === sessionID) {
+            finish(new Error(sessionErrorMessage(event.properties.error)))
+            return
+          }
+          if (event.type !== "message.updated") return
+          const msg = event.properties.info
+          if (msg.sessionID !== sessionID) return
+          if (msg.role !== "assistant") return
+          if (knownAssistantMessageIDs.has(msg.id)) return
+          if (!msg.time.completed) return
+          finish()
+        })
+      })
     }
 
     function flushPendingAssistant() {
@@ -671,6 +739,115 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       void runNextTurn()
     }
 
+    function buildTestAgentPrompt() {
+      return [
+        "Requirements:",
+        requirementsContext,
+        "",
+        "Use the browser and available read-only inspection tools as needed. Mark a requirement as pass only if browser testing shows the current application satisfies it exactly. If a requirement specifies exact rounding, labels, links, UI structure, or behavior, do not give partial credit for a similar implementation.",
+        "",
+        "Return JSON only with pass_rate and one pass/fail string per requirement number. Do not include explanations or reasons.",
+      ].join("\n")
+    }
+
+    async function runTestAgent(developmentSessionID: string) {
+      if (store.config?.runTestAgentAfterSimulation !== true) return
+      if (!requirementsContext.trim()) return
+
+      toast.show({
+        variant: "info",
+        message: `Running ${store.config.testAgent ?? "test"} agent`,
+        duration: 3000,
+      })
+
+      const testSessionID = await sdk.client.session
+        .create({ title: `Test evaluation for ${developmentSessionID.slice(0, 8)}` })
+        .then((result) => result.data!.id)
+      toast.show({
+        variant: "info",
+        message: `Test session created: ${testSessionID.slice(0, 8)}`,
+        duration: 3000,
+      })
+      try {
+        route.navigate({ type: "session", sessionID: testSessionID })
+        const assistantCompletion = waitForNextAssistantMessage(testSessionID, new Set())
+        const messageID = Identifier.ascending("message")
+        await sdk.client.session.prompt({
+          sessionID: testSessionID,
+          messageID,
+          agent: store.config.testAgent ?? "test",
+          model: store.config.testAgentModel ?? store.config.agentModel ?? local.model.current() ?? undefined,
+          parts: [
+            {
+              id: Identifier.ascending("part"),
+              type: "text",
+              text: buildTestAgentPrompt(),
+            },
+          ],
+        })
+        await assistantCompletion
+        await waitForSessionIdle(testSessionID)
+        await logTestAgentResult(developmentSessionID, testSessionID)
+      } catch (err) {
+        if (err && typeof err === "object") {
+          ;(err as { testSessionID?: string }).testSessionID = testSessionID
+        }
+        throw err
+      }
+      return testSessionID
+    }
+
+    function getAssistantTextFromMessage(msg: { parts?: Array<{ type: string; text?: string }> }) {
+      return (msg.parts ?? [])
+        .filter((part) => part.type === "text")
+        .map((part) => part.text ?? "")
+        .join("\n")
+        .trim()
+    }
+
+    async function logTestAgentResult(developmentSessionID: string, testSessionID: string) {
+      const messagesResult = await sdk.client.session.messages({ sessionID: testSessionID }, { throwOnError: true })
+      const messages = messagesResult.data ?? []
+      const latestAssistant = [...messages]
+        .reverse()
+        .find(
+          (msg) =>
+            msg.info.role === "assistant"
+            && getAssistantTextFromMessage(msg).trim(),
+        )
+      const output = latestAssistant ? getAssistantTextFromMessage(latestAssistant) : ""
+      const parsed = Simulate.parseTestAgentResult(output, requirementsContext)
+      const record = [
+        "============================================================",
+        `time: ${new Date().toISOString()}`,
+        `development_session: ${developmentSessionID}`,
+        `test_session: ${testSessionID}`,
+        `agent: ${store.config?.testAgent ?? "test"}`,
+        `model: ${store.config?.testAgentModel?.modelID ?? store.config?.agentModel?.modelID ?? "default"}`,
+        `validation_error: ${parsed.validationError ?? "none"}`,
+        `pass_rate: ${parsed.passRate ?? "null"}`,
+        "",
+        ...parsed.statuses.map((item) => `${item.id}: ${item.status}`),
+        "",
+      ].join("\n")
+      await fs.writeFile(TEST_AGENT_RESULT_LOG_PATH, record, "utf8")
+    }
+
+    async function logTestAgentFailure(developmentSessionID: string, errorMessage: string, testSessionID?: string) {
+      const record = [
+        "============================================================",
+        `time: ${new Date().toISOString()}`,
+        `development_session: ${developmentSessionID}`,
+        `test_session: ${testSessionID ?? "unknown"}`,
+        `agent: ${store.config?.testAgent ?? "test"}`,
+        `model: ${store.config?.testAgentModel?.modelID ?? store.config?.agentModel?.modelID ?? "default"}`,
+        `validation_error: ${errorMessage}`,
+        `pass_rate: 0.0%`,
+        "",
+      ].join("\n")
+      await fs.writeFile(TEST_AGENT_RESULT_LOG_PATH, record, "utf8")
+    }
+
     async function complete(status: "completed" | "stopped", reason: string) {
       await flushPostSimulationLogs()
       toast.show({
@@ -678,13 +855,8 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         message: `Simulation ${status}: ${reason}`,
         duration: 5000,
       })
-      if (store.sessionID) {
-        if (store.config?.exitAfterSimulation === true) {
-          await exportSimulationTranscript(store.sessionID)
-        } else {
-          void exportSimulationTranscript(store.sessionID)
-        }
-      }
+      const sessionID = store.sessionID
+      const shouldExit = store.config?.exitAfterSimulation === true
       batch(() => {
         setStore("status", status)
         setStore("simulatorCurrentTokens", null)
@@ -695,7 +867,39 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       simulatorContext = []
       pendingAgentMessageID = null
       pendingAssistantContent = null
-      if (store.config?.exitAfterSimulation === true) {
+      let testSessionID: string | undefined
+      if (sessionID) {
+        try {
+          testSessionID = await runTestAgent(sessionID)
+        } catch (err) {
+          const errorMessage = err instanceof Error ? err.message : "Unknown error"
+          const failedTestSessionID =
+            err && typeof err === "object" && "testSessionID" in err
+              ? String((err as { testSessionID?: string }).testSessionID)
+              : testSessionID
+          await logTestAgentFailure(sessionID, errorMessage, failedTestSessionID)
+          toast.show({
+            variant: "warning",
+            message: `Test agent failed: ${errorMessage}`,
+            duration: 5000,
+          })
+        }
+      }
+      if (sessionID) {
+        if (shouldExit) {
+          await exportSimulationTranscript(sessionID)
+        } else {
+          void exportSimulationTranscript(sessionID)
+        }
+      }
+      if (testSessionID) {
+        if (shouldExit) {
+          await exportSimulationTranscript(testSessionID)
+        } else {
+          void exportSimulationTranscript(testSessionID)
+        }
+      }
+      if (shouldExit) {
         await exit()
       }
     }
@@ -732,7 +936,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           sessionMessages.map((msg) => ({ info: msg.info, parts: msg.parts })),
           { thinking: false, toolDetails: true, assistantMetadata: false },
         )
-        const filename = `session-${sessionData.id.slice(0, 8)}.md`
+        const filename = `session-${sessionData.id}.md`
         const filepath = path.join(process.cwd(), filename)
         await Bun.write(filepath, transcript)
         toast.show({ message: `Session exported to ${filename}`, variant: "success" })

@@ -113,6 +113,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
     function parseConfigObject(data: any) {
       const simulatorModelStr = data.simulator_model ?? data.simulatorModel ?? data.model ?? data.models
       const agentModelStr = data.agent_model ?? data.agentModel
+      const testAgentModelStr = data.test_agent_model ?? data.testAgentModel
       const maxTurns = Number(data.max_turns ?? data.maxTurns)
       const requirementsPath =
         data.requirements_path
@@ -128,6 +129,9 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const postSimulationLoggingRaw = data.post_simulation_logging ?? data.postSimulationLogging
       const autoStartSimulationRaw = data.auto_start_simulation ?? data.autoStartSimulation
       const exitAfterSimulationRaw = data.exit_after_simulation ?? data.exitAfterSimulation
+      const runTestAgentAfterSimulationRaw =
+        data.run_test_agent_after_simulation ?? data.runTestAgentAfterSimulation
+      const testAgentRaw = data.test_agent ?? data.testAgent
       const firstMessageRaw = data.first_message ?? data.firstMessage
       const terminateConditionRaw = data.terminate_condition ?? data.terminateCondition
       const requireTaskDoneSignalRaw =
@@ -141,6 +145,7 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
       const model = resolveModelRef(simulatorModelStr)
       if (!model) return
       const agentModel = agentModelStr ? resolveModelRef(agentModelStr) : undefined
+      const testAgentModel = testAgentModelStr ? resolveModelRef(testAgentModelStr) : undefined
       const parsedFormatRetryCount = Number(formatRetryCountRaw)
       const parsedTemperature = Number(temperatureRaw)
       const temperature =
@@ -165,6 +170,9 @@ export function DialogSimulate(props: { sessionID: string; initialPrompt?: strin
         postSimulationLogging: postSimulationLoggingRaw === true,
         autoStartSimulation: autoStartSimulationRaw === true,
         exitAfterSimulation: exitAfterSimulationRaw === true,
+        runTestAgentAfterSimulation: runTestAgentAfterSimulationRaw === true,
+        testAgent: typeof testAgentRaw === "string" && testAgentRaw.trim() ? testAgentRaw.trim() : undefined,
+        testAgentModel,
         firstMessage: typeof firstMessageRaw === "string" ? firstMessageRaw : undefined,
         terminateCondition: {
           requireTaskDoneSignal: requireTaskDoneSignalRaw === true,
