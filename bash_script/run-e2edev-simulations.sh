@@ -6,7 +6,6 @@ DOCS_DIR="${DOCS_DIR:-$ROOT_DIR/docs/E2EDev_sampled}"
 SANDBOX_DIR="${SANDBOX_DIR:-/home/beomseok/sandbox}"
 IMAGE="${IMAGE:-opencode}"
 CONFIG_TEMPLATE="${CONFIG_TEMPLATE:-$ROOT_DIR/configuration_template/simulation.json}"
-AGENT_MODEL="${AGENT_MODEL:-qwen3.5:27b}"
 
 if ! command -v jq >/dev/null 2>&1; then
   echo "jq is required" >&2
@@ -28,10 +27,9 @@ for requirement_file in "$DOCS_DIR"/*/requirement.md; do
   mkdir -p "$workspace"
 
   sim_config="$(
-    jq -c --arg req "$container_requirement" --arg agent_model "$AGENT_MODEL" '
+    jq -c --arg req "$container_requirement" '
       .external_context = $req
       | .requirements_path = $req
-      | .agent_model = $agent_model
       | .auto_start_simulation = true
       | .exit_after_simulation = true
       | .post_simulation_logging = true
