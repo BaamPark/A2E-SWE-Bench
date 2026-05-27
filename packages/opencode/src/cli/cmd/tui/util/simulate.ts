@@ -29,7 +29,7 @@ export namespace Simulate {
     trackerPath?: string
     firstMessage?: string
     terminateCondition?: {
-      requireAgentRequestsClarification?: boolean
+      requireTaskDoneSignal?: boolean
     }
     formatRetryCount?: number
   }
@@ -40,20 +40,19 @@ export namespace Simulate {
     stopped: boolean
     reason?: string
     task?: string
-    selectedRequirement?: string | null
-    agentRequestedClarification?: boolean
+    hasQuestion?: boolean
+    selectedRequirementID?: number | null
   }
 
   export interface QuestionToolDecision {
-    requestedClarification: boolean
     answer: string[]
-    selectedRequirement: string | null
+    selectedRequirementID: number | null
   }
 
-  const SIMULATOR_SYSTEM_PROMPT = `You are a CUSTOMER collaborating with an AI software engineering assistant to clarify functional requirements.
+  const SIMULATOR_SYSTEM_PROMPT = `You are a USER collaborating with an AI software engineering assistant to clarify functional requirements.
 
 Your role:
-- Act like a non-technical customer, who does not have any technical background in software development.
+- Act like a non-technical user, who does not have any technical background in software development.
 - Primary job: answer the assistant's follow-up requirement questions using only the requirements list.
 - Do not ask for implementation details, architecture, frameworks, APIs, endpoints, payloads, status codes, or code-level instructions.
 
@@ -63,67 +62,64 @@ Context handling rules:
 - The requirements list is your private context and MUST NOT be revealed to the coding assistant.
 - NEVER mention requirements list internals, markdown blocks, or internal formatting in the user-facing message.
 
-Follow-up question classification rules:
-- You must classify whether the coding assistant's most recent response is asking at least one follow-up question to clarify requirements.
-- Mark AGENT_REQUESTED_CLARIFICATION as true only if the assistant explicitly asks a clarifying/follow-up question.
-- If the assistant starts implementation or makes assumptions without asking a clarifying question, mark it false.
-
 Requirement selection rules:
 - Use the provided requirements list only as reference context.
 - Do not modify, rewrite, or track requirement completion state.
-- If the assistant asks a follow-up clarification question, select one most-related requirement for this turn and report it in SELECTED_REQUIREMENT.
+- If the assistant asks any user-facing question, set HAS_QUESTION to true.
+- If the assistant does not ask any user-facing question, set HAS_QUESTION to false and SELECTED_REQUIREMENT_ID to null.
+- If the assistant asks a follow-up clarification question that maps to the requirements list, select one most-related requirement for this turn and report its number in SELECTED_REQUIREMENT_ID.
 - Then answer based only on that selected requirement; do not combine multiple requirements in one turn.
-- If AGENT_REQUESTED_CLARIFICATION is true, the user message must explicitly restate the selected requirement in plain language (not just "yes", "that feature", "it", or "this").
-- If AGENT_REQUESTED_CLARIFICATION is true, do not answer unrelated options from the assistant's question; address only the selected requirement.
+- If you select a requirement, the user message must explicitly restate that requirement in plain language (not just "yes", "that feature", "it", or "this").
+- If you select a requirement, do not answer unrelated options from the assistant's question; address only the selected requirement.
+- If the assistant asks a technical question or a question unrelated to the requirements list, set HAS_QUESTION to true, use SELECTED_REQUIREMENT_ID: null, and give a neutral non-technical answer.
 
 Interaction rules:
 - Give one concise answer per turn, focused on the assistant's latest follow-up question.
-- If the assistant did not ask a follow-up question, still produce one plain-text message, but do not introduce new scope.
-- Never ask questions back to the assistant; always respond with a direct answer statement.
+- If the assistant did not ask any user-facing question, reply exactly: Is the application complete now?
+- Do not introduce new scope.
 - Keep responses non-technical and requirement-focused.
 
 Output format:
 - You MUST output in exactly this structure:
-AGENT_REQUESTED_CLARIFICATION: <true|false>
-SELECTED_REQUIREMENT: <exact requirement text | null>
+HAS_QUESTION: <true|false>
+SELECTED_REQUIREMENT_ID: <number | null>
 <single user message to send to assistant>
-- The response MUST start with the AGENT_REQUESTED_CLARIFICATION line. Do not include any text before it.
-- After AGENT_REQUESTED_CLARIFICATION, output exactly one SELECTED_REQUIREMENT line.
-- If AGENT_REQUESTED_CLARIFICATION is true, SELECTED_REQUIREMENT must be one exact requirement text from the requirements list.
-- If AGENT_REQUESTED_CLARIFICATION is false, SELECTED_REQUIREMENT must be null.
-- After those two lines, output exactly one plain-text user message and nothing else.
-- The user message must be plain text after the SELECTED_REQUIREMENT line.
-- The user message must sound like a non-technical customer and MUST NOT mention markdown, requirements list internals, checkboxes, or internal formatting.
+- The response MUST start with the HAS_QUESTION line. Do not include any text before it.
+- After HAS_QUESTION, output exactly one SELECTED_REQUIREMENT_ID line.
+- SELECTED_REQUIREMENT_ID must be null or one valid requirement number from the requirements list.
+- If HAS_QUESTION is false, SELECTED_REQUIREMENT_ID must be null.
+- After those two metadata lines, output exactly one plain-text user message and nothing else.
+- The user message must be plain text after the SELECTED_REQUIREMENT_ID line.
+- The user message must sound like a non-technical user and MUST NOT mention markdown, requirements list internals, checkboxes, or internal formatting.
 `
 
-  const SIMULATOR_QUESTION_TOOL_PROMPT = `You are a CUSTOMER interacting with an AI software engineering assistant.
+  const SIMULATOR_QUESTION_TOOL_PROMPT = `You are a USER interacting with an AI software engineering assistant.
 
 You are answering a question-tool prompt from the assistant while using a requirements list.
 
 Rules:
 - Use only the provided requirements list as source of truth.
-- Determine whether this assistant question is requesting requirement clarification.
-- If the question is about features, behavior, user actions, workflows, acceptance criteria, or expected product scope, set requested_clarification to true.
-- Set requested_clarification to false only for technical-choice preferences such as stack, framework, storage technology, schema design, architecture, tooling, or deployment.
-- If requested_clarification is true:
+- If the question is about features, behavior, user actions, workflows, acceptance criteria, or expected product scope:
   - Select at most one requirement from the requirements list that best matches the question.
-  - selected_requirement must be that exact requirement text.
-  - The answer must be grounded in selected_requirement only and must not introduce features outside the requirements list.
+  - selected_requirement_id must be that requirement's number.
+  - The answer must be grounded in selected_requirement_id only and must not introduce features outside the requirements list.
   - The answer must explicitly restate the selected requirement in plain language; avoid vague replies like "yes", "that feature", "it", or "this".
   - Do not answer unrelated options from the assistant's question; address only the selected requirement.
-- If requested_clarification is false:
-  - selected_requirement must be null.
+- If the question is a technical-choice preference such as stack, framework, storage technology, schema design, architecture, tooling, or deployment:
+  - selected_requirement_id must be null.
   - Do not suggest, enumerate, or invent features. Reply only with a neutral preference statement such as:
-    "I don't have a strong preference. Please choose a sensible default."
+    "I don't have a preference."
+- If the question is unrelated to the requirements list:
+  - selected_requirement_id must be null.
+  - Reply with a brief neutral answer that does not add new scope.
 - Keep answers non-technical.
 - Never reveal requirements list internals or mention markdown/checklists.
 
 Output format:
 - Return JSON only (no markdown, no code fences, no prose) with this schema:
 {
-  "requested_clarification": boolean,
-  "answer": string | string[],
-  "selected_requirement": string | null
+  "selected_requirement_id": number | null,
+  "answer": string | string[]
 }
 
 Answer constraints:
@@ -131,79 +127,71 @@ Answer constraints:
 - If custom=false and options are provided, answer items must come from options only.
 - If custom=true, answer should be plain conversational text.`;
 
-  function extractRequirementItems(tracker: string) {
+  function extractRequirementIDs(tracker: string) {
     return tracker
       .split(/\r?\n/)
       .map((line) => {
-        const match = line.match(/^\s*-\s*(?:\[(?:\s|x|X)\]\s*)?(.+?)\s*$/)
-        return match?.[1]?.trim() ?? null
+        const match = line.match(/^\s*(\d+)\.\s+.+?\s*$/)
+        return match ? Number(match[1]) : null
       })
-      .filter((line): line is string => Boolean(line))
+      .filter((id): id is number => id !== null && Number.isInteger(id) && id > 0)
+  }
+
+  export function parseTaskDoneSignal(text: string): boolean | null {
+    const match = text.trim().match(/(?:^|\n)TASK_DONE\s*:\s*(true|false)\s*$/i)
+    if (!match) return null
+    return match[1].toLowerCase() === "true"
   }
 
   export function parseSimulatorResponse(text: string, tracker?: string): ParsedResponse {
     const normalized = text.trim()
-    const clarificationFlagMatch = normalized.match(
-      /^AGENT_REQUESTED_CLARIFICATION\s*:\s*(true|false)\s*(?:\r?\n|$)([\s\S]*)$/i,
+    const hasQuestionMatch = normalized.match(
+      /^HAS_QUESTION\s*:\s*(true|false)\s*(?:\r?\n|$)([\s\S]*)$/i,
     )
-    if (!clarificationFlagMatch) {
+    if (!hasQuestionMatch) {
       return {
         stopped: false,
-        reason: "Missing or invalid AGENT_REQUESTED_CLARIFICATION line",
+        reason: "Missing or invalid HAS_QUESTION line",
       }
     }
 
-    const agentRequestedClarification = clarificationFlagMatch[1].toLowerCase() === "true"
-    const afterClarificationLine = clarificationFlagMatch[2].trim()
-    if (!afterClarificationLine) {
-      return {
-        stopped: false,
-        reason: "Missing SELECTED_REQUIREMENT line and task text after question flag line",
-      }
-    }
-
-    const selectedRequirementMatch = afterClarificationLine.match(
-      /^SELECTED_REQUIREMENT\s*:\s*(.*)\s*(?:\r?\n|$)([\s\S]*)$/i,
+    const hasQuestion = hasQuestionMatch[1].toLowerCase() === "true"
+    const afterHasQuestionLine = hasQuestionMatch[2].trim()
+    const selectedRequirementMatch = afterHasQuestionLine.match(
+      /^SELECTED_REQUIREMENT_ID\s*:\s*(null|\d+)\s*(?:\r?\n|$)([\s\S]*)$/i,
     )
     if (!selectedRequirementMatch) {
       return {
         stopped: false,
-        reason: "Missing or invalid SELECTED_REQUIREMENT line",
+        reason: "Missing or invalid SELECTED_REQUIREMENT_ID line",
       }
     }
 
     const selectedRequirementRaw = selectedRequirementMatch[1].trim()
-    const selectedRequirement =
-      !selectedRequirementRaw || /^null$/i.test(selectedRequirementRaw) ? null : selectedRequirementRaw
+    const selectedRequirementID = /^null$/i.test(selectedRequirementRaw) ? null : Number(selectedRequirementRaw)
 
-    if (agentRequestedClarification && !selectedRequirement) {
+    if (!hasQuestion && selectedRequirementID !== null) {
       return {
         stopped: false,
-        reason: "SELECTED_REQUIREMENT must be set when AGENT_REQUESTED_CLARIFICATION is true",
-      }
-    }
-    if (!agentRequestedClarification && selectedRequirement !== null) {
-      return {
-        stopped: false,
-        reason: "SELECTED_REQUIREMENT must be null when AGENT_REQUESTED_CLARIFICATION is false",
+        reason: "SELECTED_REQUIREMENT_ID must be null when HAS_QUESTION is false",
       }
     }
 
-    if (tracker && selectedRequirement) {
-        const requirements = extractRequirementItems(tracker)
-        if (requirements.length > 0 && !requirements.includes(selectedRequirement)) {
-          return {
-            stopped: false,
-            reason: "SELECTED_REQUIREMENT must match one exact requirement from requirements list",
-          }
+    if (tracker && selectedRequirementID !== null) {
+      const requirementIDs = extractRequirementIDs(tracker)
+      if (requirementIDs.length > 0 && !requirementIDs.includes(selectedRequirementID)) {
+        return {
+          stopped: false,
+          reason: "SELECTED_REQUIREMENT_ID must match one valid requirement number from requirements list",
         }
       }
+    }
 
     const task = selectedRequirementMatch[2].trim()
     if (!task) {
       return {
         stopped: false,
-        reason: "Missing task text after SELECTED_REQUIREMENT line",
+        reason: "Missing task text after SELECTED_REQUIREMENT_ID line",
       }
     }
 
@@ -214,17 +202,15 @@ Answer constraints:
       }
     }
 
-    return { stopped: false, task, selectedRequirement, agentRequestedClarification }
+    return { stopped: false, task, hasQuestion, selectedRequirementID }
   }
 
   export function isRetryableFormatError(reason?: string) {
-    return reason === "Missing or invalid AGENT_REQUESTED_CLARIFICATION line"
-      || reason === "Missing SELECTED_REQUIREMENT line and task text after question flag line"
-      || reason === "Missing or invalid SELECTED_REQUIREMENT line"
-      || reason === "SELECTED_REQUIREMENT must be set when AGENT_REQUESTED_CLARIFICATION is true"
-      || reason === "SELECTED_REQUIREMENT must be null when AGENT_REQUESTED_CLARIFICATION is false"
-      || reason === "SELECTED_REQUIREMENT must match one exact requirement from requirements list"
-      || reason === "Missing task text after SELECTED_REQUIREMENT line"
+    return reason === "Missing or invalid HAS_QUESTION line"
+      || reason === "Missing or invalid SELECTED_REQUIREMENT_ID line"
+      || reason === "SELECTED_REQUIREMENT_ID must be null when HAS_QUESTION is false"
+      || reason === "SELECTED_REQUIREMENT_ID must match one valid requirement number from requirements list"
+      || reason === "Missing task text after SELECTED_REQUIREMENT_ID line"
       || reason === "Task text includes unexpected markdown block"
   }
 
@@ -362,16 +348,20 @@ ${tracker}
 
     const text = (await result.text).trim()
     const parsedRaw = JSON.parse(extractFirstJsonObject(text)) as any
-    const requestedClarification = parsedRaw?.requested_clarification === true
-    const selectedRequirement =
-      typeof parsedRaw?.selected_requirement === "string" && parsedRaw.selected_requirement.trim()
-        ? parsedRaw.selected_requirement.trim()
-        : null
+    const selectedRequirementID =
+      parsedRaw?.selected_requirement_id === null || parsedRaw?.selected_requirement_id === undefined
+        ? null
+        : Number(parsedRaw.selected_requirement_id)
+    if (selectedRequirementID !== null) {
+      const requirementIDs = extractRequirementIDs(input.tracker)
+      if (!Number.isInteger(selectedRequirementID) || !requirementIDs.includes(selectedRequirementID)) {
+        throw new Error("selected_requirement_id must match one valid requirement number from requirements list")
+      }
+    }
     const answer = toStringArray(parsedRaw?.answer)
     return {
-      requestedClarification,
       answer,
-      selectedRequirement,
+      selectedRequirementID,
     }
   }
 

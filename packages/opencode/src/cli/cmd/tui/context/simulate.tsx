@@ -16,11 +16,14 @@ import matter from "gray-matter"
 import { formatTranscript } from "../util/transcript"
 import { useExit } from "./exit"
 
+type DevelopmentPhase = "pre-development" | "post-development"
+
 export interface SimulationState {
   active: boolean
   sessionID: string | null
   config: Simulate.Config | null
   currentTurn: number
+  developmentPhase: DevelopmentPhase | null
   simulatorCurrentTokens: number | null
   status: Simulate.Status
   stopReason: string | null
@@ -45,6 +48,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       sessionID: null,
       config: null,
       currentTurn: 0,
+      developmentPhase: null,
       simulatorCurrentTokens: null,
       status: "idle",
       stopReason: null,
@@ -71,6 +75,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         setStore("sessionID", null)
         setStore("config", null)
         setStore("currentTurn", 0)
+        setStore("developmentPhase", null)
         setStore("simulatorCurrentTokens", null)
         setStore("status", "idle")
         setStore("stopReason", null)
@@ -112,6 +117,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         setStore("sessionID", sessionID)
         setStore("config", config)
         setStore("currentTurn", 0)
+        setStore("developmentPhase", null)
         setStore("simulatorCurrentTokens", null)
         setStore("status", "generating")
         setStore("stopReason", null)
@@ -146,7 +152,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       simulatorContext.push({
         role: "user",
         content:
-          "Now continue the session.\n\nWrite the next message as a real user, in casual, conversational plain text.\n\nFirst, look at the coding assistant's most recent response.\nIf it asks a clarification question, answer it directly using the requirements list as your only source of truth.\nIf it does not ask a clarification question, reply neutrally without introducing new scope.\n\nReturn the next user message using the required output format.",
+          "Now continue the session.\n\nWrite the next message as a real user, in casual, conversational plain text.\n\nFirst, look at the coding assistant's most recent response.\nIf it asks a clarification question, answer it directly using the requirements list as your only source of truth.\nIf it does not ask any user-facing question, ask whether the application is complete now.\n\nReturn the next user message using the required output format.",
       })
 
       toast.show({
@@ -227,15 +233,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       } catch {
         return { tracker: stripYamlFrontmatter(normalized), prompt: undefined }
       }
-    }
-
-    function hasObservedAgentReplyInSimulatorContext() {
-      return simulatorContext.some(
-        (message) =>
-          message.role === "user"
-          && typeof message.content === "string"
-          && message.content.startsWith("The coding assistant responded:\n\n"),
-      )
     }
 
     async function appendSimulatorLogRecord(record: string) {
@@ -356,6 +353,38 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       )
     }
 
+    function shouldIgnoreWorkspaceEntry(name: string) {
+      return name === ".git" || name.endsWith(".log") || /^session-.*\.md$/i.test(name)
+    }
+
+    async function hasTrackableWorkspaceEntry(directory: string): Promise<boolean> {
+      let entries: Array<{
+        name: string
+        isDirectory: () => boolean
+      }>
+      try {
+        entries = await fs.readdir(directory, { withFileTypes: true })
+      } catch {
+        return false
+      }
+
+      for (const entry of entries) {
+        if (shouldIgnoreWorkspaceEntry(entry.name)) continue
+        const entryPath = path.join(directory, entry.name)
+        if (entry.isDirectory()) {
+          if (await hasTrackableWorkspaceEntry(entryPath)) return true
+          continue
+        }
+        return true
+      }
+
+      return false
+    }
+
+    async function detectDevelopmentPhase(directory: string): Promise<DevelopmentPhase> {
+      return (await hasTrackableWorkspaceEntry(directory)) ? "post-development" : "pre-development"
+    }
+
     async function runNextTurn() {
       if (!store.active || !store.config || !store.sessionID) return
       if (abortController?.signal.aborted) return
@@ -373,6 +402,11 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
       try {
         await ensureRequirementsContext()
 
+        const directory = sync.data.path.directory
+        if (!directory) throw new Error("Project directory not available")
+        const developmentPhase = await detectDevelopmentPhase(directory)
+        setStore("developmentPhase", developmentPhase)
+
         if (seedFirstPromptTask && turn === 1) {
           const task = seedFirstPromptTask
           seedFirstPromptTask = null
@@ -380,8 +414,6 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           return
         }
 
-        const directory = sync.data.path.directory
-        if (!directory) throw new Error("Project directory not available")
         await logSimulatorSystemPrompt(turn)
         const maxFormatRetry = Math.max(0, Math.floor(store.config.formatRetryCount ?? 1))
         let lastParsed: Simulate.ParsedResponse = { stopped: false }
@@ -398,9 +430,11 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
             `time: ${new Date().toISOString()}`,
             `turn: ${turn}`,
             `session: ${store.sessionID ?? "unknown"}`,
+            `development_phase: ${developmentPhase}`,
             `attempt: ${attempt}/${maxFormatRetry + 1}`,
             `parsed_reason: ${parsed.reason ?? ""}`,
-            `parsed_selected_requirement: ${parsed.selectedRequirement ?? "null"}`,
+            `has_question: ${parsed.hasQuestion === undefined ? "" : parsed.hasQuestion ? "true" : "false"}`,
+            `selected_requirement_id: ${parsed.selectedRequirementID ?? "null"}`,
             `parsed_has_task: ${parsed.task ? "true" : "false"}`,
             "",
             "simulator_output:",
@@ -436,22 +470,19 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           return
         }
 
-        if (
-          store.config.terminateCondition?.requireAgentRequestsClarification === true
-          && hasObservedAgentReplyInSimulatorContext()
-        ) {
-          if (lastParsed.agentRequestedClarification !== true) {
-            await complete("stopped", "Task failed: agent did not request clarification")
-            return
-          }
-        }
-
         if (!lastParsed.task || lastParsed.task.trim() === "") {
           await complete("stopped", "Simulator generated empty task")
           return
         }
 
-        await dispatchTask(lastParsed.task)
+        const task =
+          lastParsed.hasQuestion === false
+            ? "Is the application complete now?"
+            : lastParsed.selectedRequirementID === null
+              ? "I don't have a preference."
+              : lastParsed.task
+
+        await dispatchTask(task)
       } catch (err) {
         if (abortController?.signal.aborted) return
         const errorMessage = err instanceof Error ? err.message : "Unknown error"
@@ -560,7 +591,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
         if (q.custom !== false) {
           resolvedAnswer = (decision?.answer ?? []).filter(Boolean)
           if (resolvedAnswer.length === 0) {
-            resolvedAnswer = ["I don't have a strong preference. Please choose a sensible default."]
+            resolvedAnswer = ["I don't have a preference."]
           }
           if (q.multiple !== true && resolvedAnswer.length > 1) {
             resolvedAnswer = [resolvedAnswer[0]]
@@ -585,8 +616,7 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
           `question: ${q.question}`,
           `custom: ${q.custom !== false ? "true" : "false"}`,
           `multiple: ${q.multiple === true ? "true" : "false"}`,
-          `requested_clarification: ${decision?.requestedClarification === true ? "true" : "false"}`,
-          `selected_requirement: ${decision?.selectedRequirement ?? ""}`,
+          `selected_requirement_id: ${decision?.selectedRequirementID ?? "null"}`,
           `answer: ${resolvedAnswer.join(" | ")}`,
           "",
         ].join("\n")
@@ -618,6 +648,19 @@ export const { use: useSimulate, provider: SimulateProvider } = createSimpleCont
 
     function handleAgentComplete(messageContent: string) {
       if (!store.active) return
+
+      if (store.config?.terminateCondition?.requireTaskDoneSignal === true) {
+        const taskDone = Simulate.parseTaskDoneSignal(messageContent)
+        if (taskDone === null) {
+          void complete("stopped", "Task failed: missing or invalid TASK_DONE status")
+          return
+        }
+
+        if (taskDone === true) {
+          void complete("completed", "Task completed: TASK_DONE true")
+          return
+        }
+      }
 
       simulatorContext.push({
         role: "user",
